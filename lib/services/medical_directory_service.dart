@@ -29,6 +29,8 @@ class MedicalDirectoryService {
   final DnsSafeNetworkService _safeNet = DnsSafeNetworkService();
 
   List<FriendlyInstitution> _allInstitutions = [];
+  List<String> _searchHaystacks = const [];
+  Map<String, List<FriendlyInstitution>> _byDepartment = const {};
   bool _initialized = false;
 
   /// 获取所有机构列表（已合并收藏状态）
@@ -90,6 +92,7 @@ class MedicalDirectoryService {
     }
 
     _allInstitutions = mergedMap.values.toList();
+    _rebuildIndexes();
     _initialized = true;
 
     // 5. 后台异步检查 GitHub 更新（不阻塞 UI）
@@ -134,6 +137,7 @@ class MedicalDirectoryService {
         mergedMap[inst.id] = inst;
       }
       _allInstitutions = mergedMap.values.toList();
+      _rebuildIndexes();
 
       _lastSyncResult = SyncResult(
         status: SyncStatus.updated,
@@ -253,31 +257,70 @@ class MedicalDirectoryService {
     await checkAndSync();
   }
 
+  void _rebuildIndexes() {
+    final haystacks = <String>[];
+    final byDept = <String, List<FriendlyInstitution>>{};
+
+    for (final inst in _allInstitutions) {
+      final buf = StringBuffer()
+        ..write(inst.name.toLowerCase())
+        ..write('\u0000')
+        ..write(inst.city.toLowerCase())
+        ..write('\u0000')
+        ..write(inst.province.toLowerCase())
+        ..write('\u0000')
+        ..write(inst.departmentLabels.toLowerCase());
+      if (inst.notes != null && inst.notes!.isNotEmpty) {
+        buf
+          ..write('\u0000')
+          ..write(inst.notes!.toLowerCase());
+      }
+      for (final tag in inst.tags) {
+        buf
+          ..write('\u0000')
+          ..write(tag.toLowerCase());
+      }
+      for (final doc in inst.doctors) {
+        buf
+          ..write('\u0000')
+          ..write(doc.name.toLowerCase());
+      }
+      haystacks.add(buf.toString());
+
+      for (final deptId in inst.departmentIds) {
+        byDept.putIfAbsent(deptId, () => <FriendlyInstitution>[]).add(inst);
+      }
+    }
+
+    _searchHaystacks = haystacks;
+    _byDepartment = {
+      for (final e in byDept.entries) e.key: List.unmodifiable(e.value),
+    };
+  }
+
   // ---------- 搜索结果 ----------
 
   /// 搜索结果：包含匹配的机构列表 + 高亮关键词
   SearchResult search(String query) {
-    if (query.trim().isEmpty) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
       return SearchResult(
         institutions: _allInstitutions,
         highlight: '',
       );
     }
 
-    final q = query.trim().toLowerCase();
-    final matched = _allInstitutions.where((inst) {
-      return inst.name.toLowerCase().contains(q) ||
-          inst.city.toLowerCase().contains(q) ||
-          inst.province.toLowerCase().contains(q) ||
-          inst.tags.any((t) => t.toLowerCase().contains(q)) ||
-          inst.departmentLabels.toLowerCase().contains(q) ||
-          inst.notes?.toLowerCase().contains(q) == true ||
-          inst.doctors.any((d) => d.name.toLowerCase().contains(q));
-    }).toList();
+    final q = trimmed.toLowerCase();
+    final matched = <FriendlyInstitution>[];
+    for (int i = 0; i < _allInstitutions.length; i++) {
+      if (_searchHaystacks[i].contains(q)) {
+        matched.add(_allInstitutions[i]);
+      }
+    }
 
     return SearchResult(
       institutions: matched,
-      highlight: query.trim(),
+      highlight: trimmed,
     );
   }
 
@@ -286,9 +329,7 @@ class MedicalDirectoryService {
   /// 按科室类型筛选
   List<FriendlyInstitution> filterByDepartment(String departmentId) {
     if (departmentId.isEmpty) return _allInstitutions;
-    return _allInstitutions
-        .where((inst) => inst.departmentIds.contains(departmentId))
-        .toList();
+    return _byDepartment[departmentId] ?? const [];
   }
 
   /// 按标签筛选（支持多标签交集）

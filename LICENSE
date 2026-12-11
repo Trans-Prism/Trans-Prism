@@ -309,7 +309,8 @@ CC BY-SA 4.0。
 原创代码，也不改变原创代码的许可条款。该模块自身即按 CC BY-SA 4.0（相同方式
 共享）分发，满足 ShareAlike 的要求。
 
-**授权说明**：本项目已就内置知识库内容取得 Project Trans 的授权。
+**使用依据**：上述内容依据 CC BY-SA 4.0 条款使用，本项目在 App 内与
+离线包内均标注来源与许可。
 
 您可以自由地共享、复制、重新发布相关内容，但必须满足以下条件：
   - 署名（Attribution）：必须标注原始来源为 Project Trans 及对应的 Wiki 项目，
@@ -329,7 +330,8 @@ CC BY-ND 4.0（署名—禁止演绎 4.0 协议国际版）。
 **模块独立性**：与 3a/3b/3c 相同，MioMtFWiki 内容同样作为独立模块随 App 提供，
 不与 Apache-2.0 原创代码混合授权。
 
-**授权说明**：本项目已就 MioMtFWiki 内容取得该项目作者的授权。
+**使用依据**：上述内容依据 CC BY-ND 4.0 条款使用，本项目仅做离线格式
+转换等必要的技术性处理，不修改正文、图片与页面结构。
 
 允许的操作：
   ✓ 转载、镜像、离线打包和重新分发
@@ -354,7 +356,7 @@ SVG 图解资源库中的图标素材来源于以下三个开源项目，各自�
   2. OpenMoji         → CC BY-SA 4.0
   3. Twemoji          → CC-BY 4.0
 
-具体图标归属详见 assets/resource_metadata.json。
+具体图标归属与各文件许可详见 assets/svg_resources/ATTRIBUTION.md。
 
 
 --- II-F: 第三方依赖许可说明（组件 7）---
@@ -414,10 +416,11 @@ Apache License 2.0.
       本项目内置的离线知识库站点基于该主题构建
   • KitsuMio — MioMtFWiki (CC BY-ND 4.0)
   • SmirnovaOyama — Oyama's HRT Recorder (MIT)
-  • LaoZhong-Mihari — HRT-Recorder-online (MIT)
+  • LaoZhong-Mihari — HRT-Recorder-online（PK 算法参考）
   • Twitter/Twemoji, OpenMoji, Google/Noto Emoji (SVG 图标来源)
 
-其中 Project Trans 与 MioMtFWiki 已就本项目内置知识库内容给予授权，特此致谢。
+上述内容均按其各自的 CC / MIT 许可条款使用，特此致谢。完整署名与许可见
+各离线包内的 ATTRIBUTION / LICENSE 文件。
 
 
 ========================================================================

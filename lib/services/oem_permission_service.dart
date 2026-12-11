@@ -31,6 +31,18 @@ class OemPermissionService {
 
   static bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
+  /// 返回归一化后的厂商标识：
+  /// `xiaomi` | `vivo` | `oppo` | `huawei` | `honor` | `meizu` | `samsung` | `other`
+  static Future<String> getOemBrand() async {
+    if (!_isAndroid) return 'other';
+    try {
+      return await _channel.invokeMethod<String>('getOemBrand') ?? 'other';
+    } catch (e) {
+      debugPrint('⚠️ [TP-OemPerm] getOemBrand 失败: $e');
+      return 'other';
+    }
+  }
+
   /// 本机是否小米系（小米 / 红米 / POCO / 澎湃 OS）。
   ///
   /// 红米与 POCO 的 `MANUFACTURER` 仍是 `Xiaomi`，所以原生侧同时看了 `BRAND`。
@@ -40,6 +52,48 @@ class OemPermissionService {
       return await _channel.invokeMethod<bool>('isMiuiFamily') ?? false;
     } catch (e) {
       debugPrint('⚠️ [TP-OemPerm] isMiuiFamily 失败: $e');
+      return false;
+    }
+  }
+
+  /// 检查通知渠道是否健康（系统通知总开关开启且目标渠道 importance >= HIGH）。
+  static Future<bool> isNotificationChannelHealthy(String channelId) async {
+    if (!_isAndroid) return true;
+    try {
+      return await _channel.invokeMethod<bool>(
+            'isNotificationChannelHealthy',
+            {'channelId': channelId},
+          ) ??
+          true;
+    } catch (e) {
+      debugPrint('⚠️ [TP-OemPerm] isNotificationChannelHealthy 失败: $e');
+      return true;
+    }
+  }
+
+  /// 跳转指定通知渠道设置页（如被国产系统折叠为不重要/静音时引导用户手动恢复）。
+  static Future<bool> openNotificationChannelSettings(String channelId) async {
+    if (!_isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openNotificationChannelSettings',
+            {'channelId': channelId},
+          ) ??
+          false;
+    } catch (e) {
+      debugPrint('⚠️ [TP-OemPerm] openNotificationChannelSettings 失败: $e');
+      return false;
+    }
+  }
+
+  /// 跳到各品牌手机管家的「后台自启动 / 关联启动」设置页。
+  static Future<bool> openAutoStartSettings() async {
+    if (!_isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openAutoStartSettings') ??
+          false;
+    } catch (e) {
+      debugPrint('⚠️ [TP-OemPerm] openAutoStartSettings 失败: $e');
       return false;
     }
   }

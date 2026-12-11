@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../services/image_export_service.dart';
 import '../services/permission_manager.dart';
 import '../services/svg_export_service.dart';
+import '../widgets/app_dialog.dart';
 
 /// =============================================================================
 /// ImageConverterScreen — 本地图片格式转换器（Quiet Luxury 静奢风）
@@ -723,36 +724,24 @@ class _ImageConverterScreenState extends State<ImageConverterScreen> {
     _resController.text = _targetWidthStr;
 
     try {
-      final result = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('自定义分辨率'),
-          content: TextField(
-            controller: _resController,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: const InputDecoration(
-              labelText: '宽度 (px)',
-              border: OutlineInputBorder(),
-            ),
-            autofocus: true,
+      final confirmed = await AppDialog.confirm(
+        context,
+        title: '自定义分辨率',
+        content: TextField(
+          controller: _resController,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: const InputDecoration(
+            labelText: '宽度 (px)',
+            border: OutlineInputBorder(),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, _resController.text),
-              child: const Text('确定'),
-            ),
-          ],
+          autofocus: true,
         ),
       );
       if (!mounted) return;
-      if (result != null && result.isNotEmpty) {
+      if (confirmed == true && _resController.text.isNotEmpty) {
         setState(() {
-          _targetWidthStr = result;
+          _targetWidthStr = _resController.text;
         });
       }
     } catch (_) {

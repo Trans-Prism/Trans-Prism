@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_dialog.dart';
 import 'glass_surface.dart';
 
 /// Wiki 页面底部的开源协议声明
@@ -44,30 +45,22 @@ class _WikiLicenseNoticeState extends State<WikiLicenseNotice> {
     setState(() => _visible = false);
   }
 
-  void _showDismissDialog() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('关闭许可声明'),
-        content: const Text('您可以选择仅本次关闭（下次进入仍会显示）或以后都不显示。'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() => _visible = false);
-            },
-            child: const Text('仅本次关闭'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _dismissPermanently();
-            },
-            child: const Text('不再显示'),
-          ),
-        ],
-      ),
+  Future<void> _showDismissDialog() async {
+    final permanent = await AppDialog.show<bool>(
+      context,
+      title: '关闭许可声明',
+      message: '您可以选择仅本次关闭（下次进入仍会显示）或以后都不显示。',
+      actions: const [
+        AppDialogAction<bool>(label: '仅本次关闭', value: false),
+        AppDialogAction<bool>(label: '不再显示', value: true, isPrimary: true),
+      ],
     );
+    if (!mounted || permanent == null) return;
+    if (permanent) {
+      await _dismissPermanently();
+    } else {
+      setState(() => _visible = false);
+    }
   }
 
   @override

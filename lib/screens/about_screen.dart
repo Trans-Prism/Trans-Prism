@@ -223,7 +223,7 @@ class _AboutScreenState extends State<AboutScreen> {
             description:
                 '内置 Wiki 内容（MtF.Wiki、FtM.Wiki、RLE.Wiki 等）采用「署名—相同方式共享 4.0 协议国际版」许可。'
                 '知识库作为独立模块随 App 提供，与 Apache-2.0 原创代码在分发上明确区分。'
-                '本项目已就内置知识库内容取得 Project Trans 的授权。',
+                '本项目依据 CC BY-SA 4.0 条款使用上述内容，并在应用内与离线包内标注来源。',
             isDark: isDark,
             cardBg: cardBg,
             cardBorderColor: cardBorderColor,
@@ -258,7 +258,7 @@ class _AboutScreenState extends State<AboutScreen> {
                 '全文搜索、响应式排版等技术性处理；允许在应用程序中集成和展示；允许商业传播。'
                 '但不得修改、删减、重写或翻译后再次发布项目内容。'
                 '使用时须保留来源信息、标明 MioMtFWiki 项目链接并保留协议声明。'
-                '本项目已就该内容取得项目作者的授权。',
+                '本项目依据 CC BY-ND 4.0 条款使用该内容，仅做离线格式转换。',
             isDark: isDark,
             cardBg: cardBg,
             cardBorderColor: cardBorderColor,

@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz_data;
 
 import '../models/drug_model.dart';
+import 'medication_service.dart';
 
 // =============================================================================
 // NotificationService 单例 — Chronos 通知引擎
@@ -16,8 +18,23 @@ class NotificationService {
   factory NotificationService() => _instance;
   NotificationService._internal();
 
+  /// 主用药提醒通知渠道（高重要性，响铃+震动+锁屏可见）
+  static const String reminderChannelId = 'medication_reminders';
+  static const String reminderChannelName = '用药提醒';
+  static const String reminderChannelDesc = '按时服用药物的高优先级提醒通知';
+
+  /// 测试通知渠道
+  static const String testChannelId = 'medication_reminders_test';
+  static const String testChannelName = '用药提醒测试';
+  static const String testChannelDesc = '用于验证本地通知与闹钟通道是否正常';
+
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
+
+  static bool _tzInitialized = false;
+
+  /// 已注册的前台 Timer 兜底表，按通知 ID 去重，防止重复创建导致泄漏或连响
+  final Map<int, Timer> _fallbackTimers = {};
 
   void Function(String drugId)? onDoseRecorded;
   void Function(String drugId)? onSnoozeRequested;
@@ -26,7 +43,10 @@ class NotificationService {
 
   Future<void> initialize() async {
     debugPrint('🔍 [TP-Debug] NotificationService.initialize() 开始...');
-    tz_data.initializeTimeZones();
+    if (!_tzInitialized) {
+      tz_data.initializeTimeZones();
+      _tzInitialized = true;
+    }
     debugPrint('⏰ [TP-Debug] 时区数据已加载。当前 tz.local 时区: ${tz.local}');
 
     const androidSettings =
@@ -45,9 +65,58 @@ class NotificationService {
       initSettings,
       onDidReceiveNotificationResponse: _onNotificationResponse,
     );
-    debugPrint('✅ [TP-Debug] 通知插件初始化完成。');
-    await _requestExactAlarmPermission();
-    debugPrint('✅ [TP-Debug] 精确闹钟权限请求完毕。');
+    await _ensureAndroidChannelsCreated();
+    await _handleColdStartLaunch();
+    debugPrint('✅ [TP-Debug] 通知插件初始化完成（渠道已预注册，按需调度精确闹钟）。');
+  }
+
+  /// 在 Android 8+ 预建高重要性通知渠道，防止国产系统默认降级/静音折叠。
+  Future<void> _ensureAndroidChannelsCreated() async {
+    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin == null) return;
+    try {
+      await androidPlugin.createNotificationChannel(
+        const AndroidNotificationChannel(
+          reminderChannelId,
+          reminderChannelName,
+          description: reminderChannelDesc,
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          audioAttributesUsage: AudioAttributesUsage.alarm,
+        ),
+      );
+      await androidPlugin.createNotificationChannel(
+        const AndroidNotificationChannel(
+          testChannelId,
+          testChannelName,
+          description: testChannelDesc,
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          audioAttributesUsage: AudioAttributesUsage.alarm,
+        ),
+      );
+    } catch (e) {
+      debugPrint('⚠️ [TP-Debug] 预建通知渠道失败(非致命): $e');
+    }
+  }
+
+  Future<void> _handleColdStartLaunch() async {
+    try {
+      final details = await _plugin.getNotificationAppLaunchDetails();
+      final response = details?.notificationResponse;
+      if (details != null &&
+          details.didNotificationLaunchApp &&
+          response != null) {
+        debugPrint(
+            '🚀 [TP-Debug] 冷启动来自通知点击: action=${response.actionId}, payload=${response.payload}');
+        _onNotificationResponse(response);
+      }
+    } catch (e) {
+      debugPrint('⚠️ [TP-Debug] 读取冷启动通知详情失败: $e');
+    }
   }
 
   void _onNotificationResponse(NotificationResponse response) {
@@ -58,16 +127,47 @@ class NotificationService {
     switch (response.actionId) {
       case 'take_dose':
         debugPrint('💊 [TP-Debug] 用户点击「已服药」, drugId=$drugId');
-        onDoseRecorded?.call(drugId);
+        if (onDoseRecorded != null) {
+          onDoseRecorded!.call(drugId);
+        } else {
+          unawaited(_fallbackRecordDose(drugId));
+        }
         break;
       case 'snooze_5min':
         debugPrint('⏰ [TP-Debug] 用户点击「5分钟后提醒」, drugId=$drugId');
-        onSnoozeRequested?.call(drugId);
+        if (onSnoozeRequested != null) {
+          onSnoozeRequested!.call(drugId);
+        } else {
+          unawaited(_fallbackSnooze(drugId));
+        }
         break;
       default:
         debugPrint('💊 [TP-Debug] 用户点击通知主体, drugId=$drugId');
-        onDoseRecorded?.call(drugId);
+        if (onDoseRecorded != null) {
+          onDoseRecorded!.call(drugId);
+        } else {
+          unawaited(_fallbackRecordDose(drugId));
+        }
         break;
+    }
+  }
+
+  Future<void> _fallbackRecordDose(String drugId) async {
+    try {
+      await MedicationService.executeMedicationDose(drugId);
+    } catch (e) {
+      debugPrint('⚠️ [TP-Debug] 冷启动兜底记录服药失败: $e');
+    }
+  }
+
+  Future<void> _fallbackSnooze(String drugId) async {
+    try {
+      final drugs = await MedicationService.loadAllDrugs();
+      final idx = drugs.indexWhere((d) => d.id == drugId);
+      final name = idx != -1 ? drugs[idx].name : '药物';
+      await scheduleSnoozeReminder(drugId, name);
+    } catch (e) {
+      debugPrint('⚠️ [TP-Debug] 冷启动兜底延后提醒失败: $e');
     }
   }
 
@@ -124,9 +224,43 @@ class NotificationService {
 
   // ==================== ID 生成 ====================
 
+  /// 计算确定性通知 ID（供调度与取消及单元测试使用）
   int _safeNotifyId(String drugId, {int offset = 0}) {
     return (drugId.hashCode.abs() % 2147483646) + offset + 1;
   }
+
+  @visibleForTesting
+  int computeNotificationId(String drugId, {int offset = 0}) =>
+      _safeNotifyId(drugId, offset: offset);
+
+  @visibleForTesting
+  int get activeFallbackTimerCount => _fallbackTimers.length;
+
+  @visibleForTesting
+  void registerFallbackTimerForTest({
+    required int id,
+    required Duration delay,
+    required String title,
+    required String body,
+    required String drugId,
+  }) {
+    _scheduleTimerFallback(
+      id: id,
+      delay: delay,
+      title: title,
+      body: body,
+      drugId: drugId,
+    );
+  }
+
+  @visibleForTesting
+  void cancelTimerByIdForTest(int id) {
+    _cancelFallbackTimer(id);
+  }
+
+  @visibleForTesting
+  List<DateTime> computeDiscreteSlotsForTest(Drug drug, DateTime now) =>
+      _computeUpcomingDiscreteSlots(drug, now);
 
   // ==================== 通知模板 ====================
 
@@ -146,6 +280,8 @@ class NotificationService {
       playSound: true,
       showWhen: true,
       category: AndroidNotificationCategory.alarm,
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      visibility: NotificationVisibility.public,
       autoCancel: true,
       fullScreenIntent: highImportance,
       usesChronometer: highImportance,
@@ -201,23 +337,90 @@ class NotificationService {
     debugPrint(
         '🔍 [TP-Debug] interval: ${drug.intervalValue} ${drug.intervalUnit.name}');
 
+    // 先清理该药物旧的 0..7 槽位与本地兜底 Timer，避免重排后残留重复通知
+    for (int i = 0; i < 8; i++) {
+      final slotId = _safeNotifyId(drug.id, offset: i);
+      _cancelFallbackTimer(slotId);
+      try {
+        await _plugin.cancel(slotId);
+      } catch (_) {}
+    }
+
     if (!drug.reminderEnabled) {
-      await cancelDrugReminders(drug.id);
+      _cancelFallbackTimer(_safeNotifyId(drug.id, offset: 99));
+      try {
+        await _plugin.cancel(_safeNotifyId(drug.id, offset: 99));
+      } catch (_) {}
       debugPrint('⚠️ [TP-Debug] 提醒未启用，已清空');
       return;
     }
 
-    // 如果已有 nextDoseTime 且在未来，直接调度它
-    // 否则不做任何事情（recordDose 时会调用 calculateNextDoseTime 设置 nextDoseTime）
-    if (drug.nextDoseTime != null &&
-        drug.nextDoseTime!.isAfter(DateTime.now())) {
-      debugPrint('🔍 [TP-Debug] 调度 nextDoseTime=${drug.nextDoseTime}');
-      await _scheduleOneShot(drug, recommendedSite: recommendedSite);
+    final now = DateTime.now();
+    if (drug.nextDoseTime != null && drug.nextDoseTime!.isAfter(now)) {
+      debugPrint('🔍 [TP-Debug] 调度主槽位 nextDoseTime=${drug.nextDoseTime}');
+      await _scheduleOneShotAt(
+        drug: drug,
+        doseTime: drug.nextDoseTime!,
+        offset: 0,
+        recommendedSite: recommendedSite,
+      );
     } else {
-      debugPrint('⚠️ [TP-Debug] nextDoseTime 为空或已过期，跳过调度');
+      debugPrint('⚠️ [TP-Debug] nextDoseTime 为空或已过期，跳过主槽位');
+    }
+
+    // 日内离散模式：预排未来 24 小时内的其余时间点（最多 7 个追加槽位，共 <= 8）
+    if (drug.isDiscreteMode && drug.dailyReminderTimes.isNotEmpty) {
+      final extraSlots = _computeUpcomingDiscreteSlots(drug, now);
+      var offset = 1;
+      for (final slotTime in extraSlots) {
+        if (offset >= 8) break;
+        await _scheduleOneShotAt(
+          drug: drug,
+          doseTime: slotTime,
+          offset: offset,
+          recommendedSite: recommendedSite,
+        );
+        offset++;
+      }
     }
 
     debugPrint('✅ [TP-Debug] ==== scheduleMedicineReminder 完成 ====');
+  }
+
+  /// 计算未来 24 小时内（不含已在主槽位排程的 `nextDoseTime`）的日内离散提醒时间列表。
+  List<DateTime> _computeUpcomingDiscreteSlots(Drug drug, DateTime now) {
+    if (!drug.isDiscreteMode || drug.dailyReminderTimes.isEmpty) {
+      return const [];
+    }
+    final horizon = now.add(const Duration(hours: 24));
+    final candidates = <DateTime>[];
+    for (int dayDelta = 0; dayDelta <= 1; dayDelta++) {
+      final day = DateTime(now.year, now.month, now.day + dayDelta);
+      for (final hhmm in drug.dailyReminderTimes) {
+        final parts = hhmm.split(':');
+        if (parts.length != 2) continue;
+        final hour = int.tryParse(parts[0]);
+        final minute = int.tryParse(parts[1]);
+        if (hour == null ||
+            minute == null ||
+            hour < 0 ||
+            hour > 23 ||
+            minute < 0 ||
+            minute > 59) {
+          continue;
+        }
+        final dt = DateTime(day.year, day.month, day.day, hour, minute);
+        if (!dt.isAfter(now) || dt.isAfter(horizon)) continue;
+        if (drug.nextDoseTime != null &&
+            dt.difference(drug.nextDoseTime!).abs() <
+                const Duration(seconds: 60)) {
+          continue;
+        }
+        candidates.add(dt);
+      }
+    }
+    candidates.sort();
+    return candidates.take(7).toList();
   }
 
   /// 构建通知正文（含推荐注射部位）
@@ -228,9 +431,52 @@ class NotificationService {
     return '伙伴，该使用 $drugName 了。';
   }
 
+  /// 三级降级调度器：alarmClock → exactAllowWhileIdle → inexactAllowWhileIdle
+  Future<void> _zonedScheduleWithFallback({
+    required int id,
+    required String title,
+    required String body,
+    required tz.TZDateTime scheduledDate,
+    required NotificationDetails details,
+    String? payload,
+  }) async {
+    const modes = [
+      AndroidScheduleMode.alarmClock,
+      AndroidScheduleMode.exactAllowWhileIdle,
+      AndroidScheduleMode.inexactAllowWhileIdle,
+    ];
+    for (var i = 0; i < modes.length; i++) {
+      final mode = modes[i];
+      try {
+        await _plugin.zonedSchedule(
+          id,
+          title,
+          body,
+          scheduledDate,
+          details,
+          androidScheduleMode: mode,
+          payload: payload,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+        );
+        debugPrint('✅ [TP-Debug] zonedSchedule(${mode.name}) 已挂载 id=$id');
+        return;
+      } on PlatformException catch (e) {
+        debugPrint('⚠️ [TP-Debug] ${mode.name} PlatformException: $e');
+      } catch (e) {
+        debugPrint('⚠️ [TP-Debug] ${mode.name} 失败: $e');
+      }
+    }
+    debugPrint('❌ [TP-Debug] 三级 zonedSchedule 均失败 id=$id');
+  }
+
   /// 针对一个绝对时间注册一次性提醒（同时注册 Timer 兜底）
-  Future<void> _scheduleOneShot(Drug drug, {String? recommendedSite}) async {
-    final doseTime = drug.nextDoseTime!;
+  Future<void> _scheduleOneShotAt({
+    required Drug drug,
+    required DateTime doseTime,
+    int offset = 0,
+    String? recommendedSite,
+  }) async {
     final utcNow = DateTime.now().toUtc();
     final utcDose = doseTime.toUtc();
     final diff = utcDose.difference(utcNow);
@@ -238,7 +484,7 @@ class NotificationService {
     final body =
         _buildNotificationBody(drug.name, recommendedSite: recommendedSite);
 
-    debugPrint('⏰ [TP-Debug] 时间差: ${diff.inSeconds} 秒');
+    debugPrint('⏰ [TP-Debug] 时间差: ${diff.inSeconds} 秒 (offset=$offset)');
 
     tz.TZDateTime scheduledDate;
     if (diff <= Duration.zero) {
@@ -249,50 +495,26 @@ class NotificationService {
       scheduledDate = tz.TZDateTime.from(utcDose, tz.UTC);
     }
 
-    final safeId = _safeNotifyId(drug.id);
+    final safeId = _safeNotifyId(drug.id, offset: offset);
     final diffSeconds =
         scheduledDate.difference(tz.TZDateTime.now(tz.UTC)).inSeconds;
 
     debugPrint('🚀 [TP-Debug] 距离触发 $diffSeconds 秒, ID=$safeId');
 
     final details = _buildDetails(
-      channelId: 'drug_anchor_channel',
-      channelName: '用药锚定提醒',
-      channelDesc: '基于计算出的下次给药时间触发的精准用药提醒',
+      channelId: reminderChannelId,
+      channelName: reminderChannelName,
+      channelDesc: reminderChannelDesc,
     );
 
-    try {
-      await _plugin.zonedSchedule(
-        safeId,
-        '💊 用药时间到',
-        body,
-        scheduledDate,
-        details,
-        androidScheduleMode: AndroidScheduleMode.alarmClock,
-        payload: drug.id,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
-      );
-      debugPrint('✅ [TP-Debug] zonedSchedule(alarmClock) 已挂载');
-    } catch (e) {
-      debugPrint('💥 [TP-Debug] alarmClock 失败: $e');
-      try {
-        await _plugin.zonedSchedule(
-          safeId,
-          '💊 用药时间到',
-          body,
-          scheduledDate,
-          details,
-          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-          payload: drug.id,
-          uiLocalNotificationDateInterpretation:
-              UILocalNotificationDateInterpretation.absoluteTime,
-        );
-        debugPrint('✅ [TP-Debug] 降级 exactAllowWhileIdle 成功');
-      } catch (e2) {
-        debugPrint('💥 [TP-Debug] 降级也失败: $e2');
-      }
-    }
+    await _zonedScheduleWithFallback(
+      id: safeId,
+      title: '💊 用药时间到',
+      body: body,
+      scheduledDate: scheduledDate,
+      details: details,
+      payload: drug.id,
+    );
 
     // Timer 前台兜底
     _scheduleTimerFallback(
@@ -303,7 +525,7 @@ class NotificationService {
       drugId: drug.id,
     );
 
-    debugPrint('✅ [TP-Debug] _scheduleOneShot 完成');
+    debugPrint('✅ [TP-Debug] _scheduleOneShotAt 完成 (id=$safeId)');
   }
 
   // ───────────────── Snooze ─────────────────
@@ -317,7 +539,7 @@ class NotificationService {
 
     debugPrint('⏰ [TP-Debug] Snooze ID: $snoozeId, 延迟: ${delay.inSeconds}秒');
 
-    // Timer 兜底（已验证可工作）
+    // Timer 兜底
     _scheduleTimerFallback(
       id: snoozeId,
       delay: delay,
@@ -326,33 +548,37 @@ class NotificationService {
       drugId: drugId,
     );
 
-    // zonedSchedule 系统级
+    // zonedSchedule 系统级（含三级降级）
     final details = _buildDetails(
-      channelId: 'drug_snooze_channel',
-      channelName: '用药提醒(5分钟后)',
-      channelDesc: '用户点击「5分钟后」触发的延迟提醒',
+      channelId: reminderChannelId,
+      channelName: reminderChannelName,
+      channelDesc: reminderChannelDesc,
     );
-    try {
-      await _plugin.zonedSchedule(
-        snoozeId,
-        '💊 5分钟到了',
-        '伙伴，该使用 $drugName 了。',
-        tz.TZDateTime.from(target.toUtc(), tz.UTC),
-        details,
-        androidScheduleMode: AndroidScheduleMode.alarmClock,
-        payload: drugId,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
-      );
-      debugPrint('✅ [TP-Debug] Snooze alarmClock 已挂载');
-    } catch (e) {
-      debugPrint('💥 [TP-Debug] Snooze alarmClock 失败: $e');
-    }
+    await _zonedScheduleWithFallback(
+      id: snoozeId,
+      title: '💊 5分钟到了',
+      body: '伙伴，该使用 $drugName 了。',
+      scheduledDate: tz.TZDateTime.from(target.toUtc(), tz.UTC),
+      details: details,
+      payload: drugId,
+    );
 
     debugPrint('⏰ [TP-Debug] scheduleSnoozeReminder 完成');
   }
 
   // ───────────────── Timer 兜底 ─────────────────
+
+  void _cancelFallbackTimer(int id) {
+    final existing = _fallbackTimers.remove(id);
+    existing?.cancel();
+  }
+
+  void _cancelAllFallbackTimers() {
+    for (final timer in _fallbackTimers.values) {
+      timer.cancel();
+    }
+    _fallbackTimers.clear();
+  }
 
   Timer? _scheduleTimerFallback({
     required int id,
@@ -361,18 +587,20 @@ class NotificationService {
     required String body,
     required String drugId,
   }) {
+    _cancelFallbackTimer(id);
     if (delay <= Duration.zero || delay > const Duration(days: 1)) {
       debugPrint('⏱ [TP-Debug] Timer 兜底跳过: delay=${delay.inSeconds}s');
       return null;
     }
     debugPrint('⏱ [TP-Debug] Timer 兜底注册: id=$id, ${delay.inSeconds}秒后');
-    return Timer(delay, () async {
+    final timer = Timer(delay, () async {
+      _fallbackTimers.remove(id);
       debugPrint('⏱ [TP-Debug] >>> Timer 兜底触发！id=$id <<<');
       try {
         final details = _buildDetails(
-          channelId: 'drug_timer_fallback_channel',
-          channelName: '用药提醒(兜底)',
-          channelDesc: 'Dart Timer 兜底用药提醒',
+          channelId: reminderChannelId,
+          channelName: reminderChannelName,
+          channelDesc: reminderChannelDesc,
         );
         await _plugin.show(id, title, body, details, payload: drugId);
         debugPrint('✅ [TP-Debug] >>> Timer 兜底通知已弹出！id=$id <<<');
@@ -380,6 +608,8 @@ class NotificationService {
         debugPrint('💥 [TP-Debug] Timer 兜底通知失败: $e');
       }
     });
+    _fallbackTimers[id] = timer;
+    return timer;
   }
 
   // ==================== 即时通知测试 ====================
@@ -387,9 +617,9 @@ class NotificationService {
   Future<void> showImmediately() async {
     debugPrint('🔍 [TP-Debug] --- showImmediately ---');
     final details = _buildDetails(
-      channelId: 'test_channel',
-      channelName: '测试通知',
-      channelDesc: '用于验证基础通知弹出能力',
+      channelId: testChannelId,
+      channelName: testChannelName,
+      channelDesc: testChannelDesc,
     );
     await _plugin.show(8888, '🧪 即时测试', '基础通知通道正常！', details,
         payload: 'immediate_test');
@@ -402,27 +632,19 @@ class NotificationService {
     const testId = 9999;
 
     final details = _buildDetails(
-      channelId: 'test_channel',
-      channelName: '测试通知',
-      channelDesc: '用于验证调度引擎',
+      channelId: testChannelId,
+      channelName: testChannelName,
+      channelDesc: testChannelDesc,
     );
 
-    try {
-      final now = tz.TZDateTime.now(tz.local);
-      await _plugin.zonedSchedule(
-        testId,
-        '🧪 存活性测试',
-        '如果这条通知在5秒后出现，说明 alarmClock 工作正常！',
-        now.add(testDelay),
-        details,
-        androidScheduleMode: AndroidScheduleMode.alarmClock,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
-      );
-      debugPrint('✅ [TP-Debug] 测试闹钟注册完毕！');
-    } catch (e) {
-      debugPrint('💥 [TP-Debug] 测试闹钟失败: $e');
-    }
+    final now = tz.TZDateTime.now(tz.local);
+    await _zonedScheduleWithFallback(
+      id: testId,
+      title: '🧪 存活性测试',
+      body: '如果这条通知在5秒后出现，说明定时通知通道工作正常！',
+      scheduledDate: now.add(testDelay),
+      details: details,
+    );
 
     _scheduleTimerFallback(
       id: testId,
@@ -435,6 +657,7 @@ class NotificationService {
   }
 
   Future<void> cancelTestNotification() async {
+    _cancelFallbackTimer(9999);
     await _plugin.cancel(9999);
   }
 
@@ -442,16 +665,23 @@ class NotificationService {
 
   Future<void> cancelDrugReminders(String drugId) async {
     debugPrint('🔍 [TP-Debug] cancelDrugReminders 开始, drugId: $drugId');
-    await _plugin.cancel(_safeNotifyId(drugId));
+    final baseId = _safeNotifyId(drugId);
+    _cancelFallbackTimer(baseId);
+    await _plugin.cancel(baseId);
     for (int i = 0; i < 10; i++) {
-      await _plugin.cancel(_safeNotifyId(drugId, offset: i));
+      final slotId = _safeNotifyId(drugId, offset: i);
+      _cancelFallbackTimer(slotId);
+      await _plugin.cancel(slotId);
     }
-    await _plugin.cancel(_safeNotifyId(drugId, offset: 99));
+    final snoozeId = _safeNotifyId(drugId, offset: 99);
+    _cancelFallbackTimer(snoozeId);
+    await _plugin.cancel(snoozeId);
     debugPrint('✅ [TP-Debug] cancelDrugReminders 完成');
   }
 
   Future<void> cancelAll() async {
     debugPrint('🔍 [TP-Debug] cancelAll()');
+    _cancelAllFallbackTimers();
     await _plugin.cancelAll();
   }
 

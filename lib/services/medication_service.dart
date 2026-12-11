@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -30,6 +32,14 @@ class MedicationService {
 
   static final NotificationService _notificationService = NotificationService();
   static const Uuid _uuid = Uuid();
+
+  // 按原始 JSON 串校验的内存缓存（既避免反复 jsonDecode/排序，又自动感知外部覆盖写/单测 reset）
+  static String? _cachedDrugsRawJson;
+  static List<Map<String, dynamic>>? _cachedDrugMaps;
+
+  static String? _cachedLogsRawJson;
+  static List<MedicationLog>? _cachedAllLogsDesc;
+  static Map<String, List<MedicationLog>>? _cachedLogsByDrugDesc;
 
   // ──────────────────────────────────────────────
   // 核心方法：执行一次用药
@@ -112,23 +122,48 @@ class MedicationService {
   // 药物列表读写（与 InventoryDashboardScreen 共享同一存储）
   // ──────────────────────────────────────────────
 
-  /// 从 SharedPreferences 加载药物列表
+  /// 从 SharedPreferences 加载药物列表（命中原始 JSON 缓存时跳过字符串反序列化）
   static Future<List<Drug>> loadAllDrugs() async {
     final prefs = await SharedPreferences.getInstance();
     return _loadDrugs(prefs);
   }
 
+  /// 统一保存全部药物并刷新内存缓存
+  static Future<void> saveAllDrugs(List<Drug> drugs) async {
+    final prefs = await SharedPreferences.getInstance();
+    await _saveDrugs(prefs, drugs);
+  }
+
   static Future<List<Drug>> _loadDrugs(SharedPreferences prefs) async {
     final jsonStr = prefs.getString(_drugStorageKey);
     if (jsonStr == null || jsonStr.isEmpty) {
+      _cachedDrugsRawJson = null;
+      _cachedDrugMaps = null;
       return [];
     }
-    return Drug.listFromJson(jsonStr);
+    if (identical(jsonStr, _cachedDrugsRawJson) ||
+        jsonStr == _cachedDrugsRawJson) {
+      final maps = _cachedDrugMaps;
+      if (maps != null) {
+        return [for (final m in maps) Drug.fromJson(m)];
+      }
+    }
+    final decoded = jsonDecode(jsonStr) as List<dynamic>;
+    final maps = [
+      for (final item in decoded) Map<String, dynamic>.from(item as Map),
+    ];
+    _cachedDrugsRawJson = jsonStr;
+    _cachedDrugMaps = maps;
+    return [for (final m in maps) Drug.fromJson(m)];
   }
 
   static Future<void> _saveDrugs(
       SharedPreferences prefs, List<Drug> drugs) async {
-    await prefs.setString(_drugStorageKey, Drug.listToJson(drugs));
+    final maps = [for (final d in drugs) d.toJson()];
+    final jsonStr = jsonEncode(maps);
+    await prefs.setString(_drugStorageKey, jsonStr);
+    _cachedDrugsRawJson = jsonStr;
+    _cachedDrugMaps = maps;
   }
 
   /// 按 id 覆盖或新增一个药物并持久化（供换算表学习等就地更新使用）
@@ -158,20 +193,61 @@ class MedicationService {
 
   /// 获取指定药物的所有用药日志（按时间降序排列）
   static Future<List<MedicationLog>> getLogsForDrug(String medId) async {
-    final allLogs = await getAllLogs();
-    return allLogs.where((log) => log.medicationId == medId).toList()
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final prefs = await SharedPreferences.getInstance();
+    _ensureLogCache(prefs);
+    final list = _cachedLogsByDrugDesc?[medId];
+    if (list == null || list.isEmpty) return [];
+    return List<MedicationLog>.of(list);
   }
 
   /// 获取所有用药日志（按时间降序排列）
   static Future<List<MedicationLog>> getAllLogs() async {
     final prefs = await SharedPreferences.getInstance();
+    _ensureLogCache(prefs);
+    final all = _cachedAllLogsDesc;
+    if (all == null || all.isEmpty) return [];
+    return List<MedicationLog>.of(all);
+  }
+
+  static void _ensureLogCache(SharedPreferences prefs) {
     final jsonStr = prefs.getString(_logStorageKey);
     if (jsonStr == null || jsonStr.isEmpty) {
-      return [];
+      _cachedLogsRawJson = null;
+      _cachedAllLogsDesc = const [];
+      _cachedLogsByDrugDesc = const {};
+      return;
     }
-    return MedicationLog.listFromJson(jsonStr)
+    if ((identical(jsonStr, _cachedLogsRawJson) ||
+            jsonStr == _cachedLogsRawJson) &&
+        _cachedAllLogsDesc != null &&
+        _cachedLogsByDrugDesc != null) {
+      return;
+    }
+    final parsed = MedicationLog.listFromJson(jsonStr);
+    _updateLogCacheFromList(jsonStr, parsed);
+  }
+
+  static void _updateLogCacheFromList(
+      String rawJson, List<MedicationLog> logs) {
+    final sorted = List<MedicationLog>.of(logs)
       ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final byDrug = <String, List<MedicationLog>>{};
+    for (final log in sorted) {
+      byDrug.putIfAbsent(log.medicationId, () => <MedicationLog>[]).add(log);
+    }
+    _cachedLogsRawJson = rawJson;
+    _cachedAllLogsDesc = List<MedicationLog>.unmodifiable(sorted);
+    _cachedLogsByDrugDesc = {
+      for (final e in byDrug.entries)
+        e.key: List<MedicationLog>.unmodifiable(e.value),
+    };
+  }
+
+  static Future<void> _writeLogsAndRefreshCache(
+      SharedPreferences prefs, List<MedicationLog> logs) async {
+    final jsonStr = MedicationLog.listToJson(logs);
+    await prefs.setString(_logStorageKey, jsonStr);
+    _updateLogCacheFromList(jsonStr, logs);
   }
 
   /// 持久化单条用药日志（追加到日志列表）
@@ -179,28 +255,30 @@ class MedicationService {
       SharedPreferences prefs, MedicationLog log) async {
     final existing = await _loadLogs(prefs);
     existing.add(log);
-    await prefs.setString(_logStorageKey, MedicationLog.listToJson(existing));
+    await _writeLogsAndRefreshCache(prefs, existing);
   }
 
   static Future<List<MedicationLog>> _loadLogs(SharedPreferences prefs) async {
-    final jsonStr = prefs.getString(_logStorageKey);
-    if (jsonStr == null || jsonStr.isEmpty) {
-      return [];
-    }
-    return MedicationLog.listFromJson(jsonStr);
+    _ensureLogCache(prefs);
+    final all = _cachedAllLogsDesc;
+    if (all == null || all.isEmpty) return [];
+    return List<MedicationLog>.of(all);
   }
 
   /// 批量保存所有日志（覆盖写入）
   static Future<void> saveAllLogs(List<MedicationLog> logs) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_logStorageKey, MedicationLog.listToJson(logs));
+    await _writeLogsAndRefreshCache(prefs, logs);
   }
 
   /// 获取指定药物的最近一次注射部位
   ///
   /// 用于部位轮换功能，确定上一次注射的部位。
   static Future<String?> getLastInjectionSite(String medId) async {
-    final logs = await getLogsForDrug(medId);
+    final prefs = await SharedPreferences.getInstance();
+    _ensureLogCache(prefs);
+    final logs = _cachedLogsByDrugDesc?[medId];
+    if (logs == null) return null;
     for (final log in logs) {
       if (log.injectionSite != null && log.injectionSite!.isNotEmpty) {
         return log.injectionSite;
@@ -213,7 +291,10 @@ class MedicationService {
   ///
   /// 用于部位轮换推荐算法。
   static Future<List<String>> getRecentSites(String medId) async {
-    final logs = await getLogsForDrug(medId);
+    final prefs = await SharedPreferences.getInstance();
+    _ensureLogCache(prefs);
+    final logs = _cachedLogsByDrugDesc?[medId];
+    if (logs == null) return [];
     final seen = <String>{};
     final sites = <String>[];
     for (final log in logs) {
@@ -231,13 +312,16 @@ class MedicationService {
     final prefs = await SharedPreferences.getInstance();
     final logs = await _loadLogs(prefs);
     logs.removeWhere((log) => log.medicationId == medId);
-    await prefs.setString(_logStorageKey, MedicationLog.listToJson(logs));
+    await _writeLogsAndRefreshCache(prefs, logs);
   }
 
   /// 清除所有日志
   static Future<void> clearAllLogs() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_logStorageKey);
+    _cachedLogsRawJson = null;
+    _cachedAllLogsDesc = const [];
+    _cachedLogsByDrugDesc = const {};
   }
 
   // ──────────────────────────────────────────────

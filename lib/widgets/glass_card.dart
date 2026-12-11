@@ -45,7 +45,7 @@ class GlassCard extends StatelessWidget {
   Widget build(BuildContext context) {
     var tokens = GlassTheme.of(context);
     // 无障碍兜底：开启"减少动效/透明度"时玻璃面实心化（§14）。
-    if (tokens.isEnabled && MediaQuery.of(context).accessibleNavigation) {
+    if (tokens.isEnabled && MediaQuery.accessibleNavigationOf(context)) {
       tokens = tokens.toReducedTransparency();
     }
     final radius = borderRadius ?? tokens.borderRadius;

@@ -42,7 +42,7 @@ class GlassNav extends StatelessWidget {
       );
     }
 
-    if (MediaQuery.of(context).accessibleNavigation) {
+    if (MediaQuery.accessibleNavigationOf(context)) {
       tokens = tokens.toReducedTransparency();
     }
 

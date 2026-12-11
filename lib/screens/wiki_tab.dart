@@ -6,8 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/wiki_config.dart';
 import '../services/wiki_offline_service.dart';
 import '../services/wiki_update_manager.dart';
+import '../widgets/app_dialog.dart';
 import '../widgets/glass_surface.dart';
-import '../widgets/gradient_icon.dart';
 import '../widgets/wiki_license_notice.dart';
 import 'offline_wiki_screen.dart';
 import 'wiki_web_screen.dart';
@@ -105,41 +105,22 @@ class _WikiTabState extends State<WikiTab> {
     if (prefs.getBool(_prefsWikiHintDismissed) == true) return;
 
     if (!context.mounted) return;
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.download_for_offline, color: Color(0xFFF5A9B8)),
-            SizedBox(width: 8),
-            Text('离线版下载'),
-          ],
-        ),
-        content: const Text(
-          '每个知识库右侧的「下载」开关可开启离线版。\n\n'
+    final dismissForever = await AppDialog.show<bool>(
+      context,
+      icon: Icons.download_for_offline,
+      iconColor: const Color(0xFFF5A9B8),
+      title: '离线版下载',
+      message: '每个知识库右侧的「下载」开关可开启离线版。\n\n'
           '开启后会自动下载最新离线包，之后即使没有网络也能正常阅读。\n\n'
           '如需关闭，再次点击开关即可删除离线数据。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-            },
-            child: const Text('本次关闭'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              await prefs.setBool(_prefsWikiHintDismissed, true);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFF5A9B8),
-            ),
-            child: const Text('不再提示'),
-          ),
-        ],
-      ),
+      actions: const [
+        AppDialogAction<bool>(label: '本次关闭', value: false),
+        AppDialogAction<bool>(label: '不再提示', value: true, isPrimary: true),
+      ],
     );
+    if (dismissForever == true) {
+      await prefs.setBool(_prefsWikiHintDismissed, true);
+    }
   }
 
   /// 批量检查所有已开启离线的 wiki 是否有更新
@@ -243,30 +224,17 @@ class _WikiTabState extends State<WikiTab> {
 
     if (!mounted) return;
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('关闭离线版'),
-        content: Text(
-          '确定关闭 $displayTitle 离线版？\n\n'
+    final confirmed = await AppDialog.confirm(
+      context,
+      icon: Icons.delete_outline_rounded,
+      title: '关闭离线版',
+      message: '确定关闭 $displayTitle 离线版？\n\n'
           '删除后将节省约 $sizeStr 空间，'
           '但后续将无法离线访问该 Wiki。\n\n'
           '确定要关闭吗？',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.red,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('确定删除'),
-          ),
-        ],
-      ),
+      cancelText: '取消',
+      confirmText: '确定删除',
+      destructive: true,
     );
 
     if (confirmed != true || !mounted) return;

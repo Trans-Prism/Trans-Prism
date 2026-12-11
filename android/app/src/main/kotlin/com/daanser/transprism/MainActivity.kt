@@ -1,6 +1,7 @@
 package com.daanser.transprism
 
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.ContentValues
@@ -14,6 +15,7 @@ import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import com.daanser.transprism.widget.MedsWidgetActions
 import com.daanser.transprism.widget.MedsWidgetDiag
 import com.daanser.transprism.widget.MedsWidgetUpdater
@@ -57,9 +59,13 @@ class MainActivity : FlutterActivity() {
         const val SIZE_MEDIUM = "medium"
         const val SIZE_SMALL = "small"
 
-        /** OEM 权限通道（小米「后台弹出界面」检测 / 跳转） */
+        /** OEM 权限通道（多厂商通知渠道 / 自启动 / 后台弹出界面检测与跳转） */
         const val CHANNEL_OEM_PERM = "com.daanser.transprism/oem_permissions"
+        const val M_GET_OEM_BRAND = "getOemBrand"
         const val M_IS_MIUI_FAMILY = "isMiuiFamily"
+        const val M_CHANNEL_HEALTHY = "isNotificationChannelHealthy"
+        const val M_OPEN_CHANNEL_SETTINGS = "openNotificationChannelSettings"
+        const val M_OPEN_AUTOSTART = "openAutoStartSettings"
         const val M_BG_POPUP_ALLOWED = "isBackgroundPopupAllowed"
         const val M_OPEN_BG_POPUP = "openBackgroundPopupSettings"
 
@@ -135,13 +141,21 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        // ── OEM 权限（小米「后台弹出界面」）──
-        // 该权限默认拒绝，且会拦掉「后台 startActivity」——桌面小组件点击正好走这条路，
-        // 症状是「卡片显示正常但点了不弹应用」。所以必须能检测 + 一键跳转设置页。
+        // ── OEM 权限（通知渠道健康检查 / 自启动 / 后台弹出界面）──
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_OEM_PERM)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    M_GET_OEM_BRAND -> result.success(getOemBrand())
                     M_IS_MIUI_FAMILY -> result.success(isMiuiFamily())
+                    M_CHANNEL_HEALTHY -> {
+                        val channelId = call.argument<String>("channelId") ?: "medication_reminders"
+                        result.success(isNotificationChannelHealthy(channelId))
+                    }
+                    M_OPEN_CHANNEL_SETTINGS -> {
+                        val channelId = call.argument<String>("channelId") ?: "medication_reminders"
+                        result.success(openNotificationChannelSettings(channelId))
+                    }
+                    M_OPEN_AUTOSTART -> result.success(openAutoStartSettings())
                     M_BG_POPUP_ALLOWED -> result.success(isBackgroundPopupAllowed())
                     M_OPEN_BG_POPUP -> result.success(openBackgroundPopupSettings())
                     else -> result.notImplemented()
@@ -201,57 +215,152 @@ class MainActivity : FlutterActivity() {
             "flags=0x${Integer.toHexString(intent.flags)}"
     }
 
-    /** 从 Intent 解析小组件动作；非小组件启动返回 null */
+    /** 从 Intent 解析小组件动作（优先 Extras，OEM 剥离 extras 时降级解析 deep-link URI）；非小组件启动返回 null */
     private fun widgetActionFrom(intent: Intent?): Map<String, String?>? {
-        val action = intent?.getStringExtra(MedsWidgetActions.EXTRA_ACTION) ?: return null
+        if (intent == null) return null
+        val extraAction = intent.getStringExtra(MedsWidgetActions.EXTRA_ACTION)
+        if (!extraAction.isNullOrEmpty()) {
+            return mapOf(
+                "action" to extraAction,
+                "drugId" to intent.getStringExtra(MedsWidgetActions.EXTRA_DRUG_ID),
+                "drugName" to intent.getStringExtra(MedsWidgetActions.EXTRA_DRUG_NAME),
+            )
+        }
+        val uri = intent.data ?: return null
+        if (uri.scheme != "transprism" || uri.host != "widget") return null
+        val segments = uri.pathSegments
+        val uriAction = segments.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: return null
+        val rawDrugId = segments.getOrNull(1)
+        val uriDrugId = rawDrugId?.takeIf { it.isNotEmpty() && it != "-" }
+        val uriDrugName = uri.getQueryParameter("name")?.takeIf { it.isNotEmpty() }
         return mapOf(
-            "action" to action,
-            "drugId" to intent.getStringExtra(MedsWidgetActions.EXTRA_DRUG_ID),
-            "drugName" to intent.getStringExtra(MedsWidgetActions.EXTRA_DRUG_NAME),
+            "action" to uriAction,
+            "drugId" to uriDrugId,
+            "drugName" to uriDrugName,
         )
     }
 
-    /**
-     * 读取小组件点击诊断（由 [`MedsWidgetClickReceiver`] 落盘）。
-     *
-     * 用途：澎湃 OS 上「要点很多下才能进去一次」属于间歇性失败，必须区分
-     * **广播没送到** 还是 **广播到了但 Activity 启动被拦**。
-     * 远程测试者没有 adb，所以由 App 内自检页直接展示这份记录。
-     *
-     * 返回 `{ count, lastAt, lastAction, lastOk }`；从未收到过则 `count = 0`。
-     */
+    /** 读取小组件点击诊断（由 [`MedsWidgetClickReceiver`] 落盘）。 */
     private fun widgetClickDiag(): Map<String, Any?> = MedsWidgetDiag.snapshot(this)
 
     // ════════════════════════════════════════════════════════════
-    //  OEM 权限：小米 / 澎湃 OS 的「后台弹出界面」
+    //  OEM 权限适配：多厂商识别 / 通知渠道 / 自启动 / 后台弹出界面
     // ════════════════════════════════════════════════════════════
 
-    /**
-     * 本机是否小米系（小米 / 红米 / POCO / 澎湃 OS）。
-     *
-     * 注意 `MANUFACTURER` 在红米 / POCO 上仍然是 `Xiaomi`，
-     * 而 `BRAND` 才是 `Redmi` / `POCO`，所以两个都看。
-     */
-    private fun isMiuiFamily(): Boolean {
-        val m = Build.MANUFACTURER.orEmpty()
-        val b = Build.BRAND.orEmpty()
-        return m.equals("xiaomi", true) || b.equals("xiaomi", true) ||
-            b.equals("redmi", true) || b.equals("poco", true)
+    private fun getOemBrand(): String {
+        val m = Build.MANUFACTURER.orEmpty().lowercase()
+        val b = Build.BRAND.orEmpty().lowercase()
+        val combined = "$m $b"
+        return when {
+            listOf("xiaomi", "redmi", "poco", "blackshark").any { it in combined } -> "xiaomi"
+            listOf("vivo", "iqoo").any { it in combined } -> "vivo"
+            listOf("oppo", "oneplus", "realme").any { it in combined } -> "oppo"
+            "honor" in combined -> "honor"
+            "huawei" in combined -> "huawei"
+            "meizu" in combined -> "meizu"
+            "samsung" in combined -> "samsung"
+            else -> "other"
+        }
     }
 
     /**
-     * 「后台弹出界面」是否已允许。
-     *
-     * 背景：小米把该权限做成 **AppOps op 10021**（`OP_BACKGROUND_START_ACTIVITY`），
-     * 没有公开 API，只能反射 `checkOpNoThrow`。默认拒绝，会拦掉
-     * 「App 在后台时 startActivity」—— 桌面小组件点击正好走这条路径
-     * （Glance 的 PendingIntent → 中转 Activity → MainActivity），
-     * 表现就是「卡片显示正常，但点了不弹应用」。
-     *
-     * 非小米机型不适用，直接返回 true。
+     * 本机是否小米系（小米 / 红米 / POCO / 澎湃 OS）。
+     */
+    private fun isMiuiFamily(): Boolean = getOemBrand() == "xiaomi"
+
+    /**
+     * 检查系统总通知开关 + 目标通知渠道重要性（API 26+ 需 >= IMPORTANCE_HIGH）。
+     */
+    private fun isNotificationChannelHealthy(channelId: String): Boolean {
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = nm.getNotificationChannel(channelId) ?: return false
+            return ch.importance >= NotificationManager.IMPORTANCE_HIGH
+        }
+        return true
+    }
+
+    /**
+     * 打开指定通知渠道设置页；失败时退回应用通知总设置或应用详情页。
+     */
+    private fun openNotificationChannelSettings(channelId: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, channelId),
+                )
+                return true
+            } catch (e: Exception) {
+                Log.d(TAG, "打开渠道通知设置失败，降级应用通知页: ${e.message}")
+            }
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+                return true
+            } catch (e: Exception) {
+                Log.d(TAG, "打开应用通知设置失败: ${e.message}")
+            }
+        }
+        return openAppDetailsSettings()
+    }
+
+    /**
+     * 打开各品牌手机管家的「后台自启动 / 关联启动」页面；全部失败时退回应用详情。
+     */
+    private fun openAutoStartSettings(): Boolean {
+        val candidates = when (getOemBrand()) {
+            "xiaomi" -> listOf(
+                ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            )
+            "vivo" -> listOf(
+                ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+                ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            )
+            "oppo" -> listOf(
+                ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
+                ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            )
+            "huawei" -> listOf(
+                ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+            )
+            "honor" -> listOf(
+                ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            )
+            "meizu" -> listOf(
+                ComponentName("com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity"),
+            )
+            "samsung" -> listOf(
+                ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+            )
+            else -> emptyList()
+        }
+        if (tryStartComponents(candidates)) return true
+        return openAppDetailsSettings()
+    }
+
+    /**
+     * 多厂商「后台弹出界面」是否允许。
      */
     private fun isBackgroundPopupAllowed(): Boolean {
-        if (!isMiuiFamily()) return true
+        return when (getOemBrand()) {
+            "xiaomi" -> isMiuiBackgroundPopupAllowed()
+            "vivo" -> isVivoBackgroundPopupAllowed()
+            "oppo", "huawei", "honor" -> Settings.canDrawOverlays(this)
+            else -> true
+        }
+    }
+
+    private fun isMiuiBackgroundPopupAllowed(): Boolean {
         return try {
             val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
             val method = ops.javaClass.getMethod(
@@ -268,34 +377,114 @@ class MainActivity : FlutterActivity() {
             ) as Int
             mode == AppOpsManager.MODE_ALLOWED
         } catch (e: Exception) {
-            // 不同 MIUI 版本 op 号可能变动，取不到就当作「未知 → 未允许」，
-            // 让 UI 显示成「去设置」，宁可多提示也不要漏掉
-            Log.w(TAG, "检测「后台弹出界面」失败: $e")
+            Log.w(TAG, "检测小米「后台弹出界面」失败: $e")
             false
         }
     }
 
+    private fun isVivoBackgroundPopupAllowed(): Boolean {
+        try {
+            val uri = Uri.parse("content://com.vivo.permissionmanager.provider.permission/start_bg_activity")
+            contentResolver.query(
+                uri,
+                null,
+                "pkgname = ?",
+                arrayOf(packageName),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val colIdx = cursor.getColumnIndex("currentstate")
+                    if (colIdx >= 0) {
+                        // vivo Provider 中 0 表示允许，1 表示拒绝
+                        return cursor.getInt(colIdx) == 0
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "查询 vivo 后台弹出 Provider 失败，降级 canDrawOverlays: ${e.message}")
+        }
+        return Settings.canDrawOverlays(this)
+    }
+
     /**
-     * 跳到小米安全中心的「后台弹出界面」权限页。
-     * 不同 MIUI 版本类名不同，逐个尝试；全失败则退回系统「应用详情」页。
+     * 跳到对应 OEM 的「后台弹出界面 / 悬浮窗」设置页；全失败则退回系统「应用详情」页。
      */
     private fun openBackgroundPopupSettings(): Boolean {
-        val candidates = listOf(
-            "com.miui.permcenter.permissions.PermissionsEditorActivity",
-            "com.miui.permcenter.permissions.AppPermissionsEditorActivity",
-        )
-        for (cls in candidates) {
-            try {
-                startActivity(
-                    Intent("miui.intent.action.APP_PERM_EDITOR")
-                        .setClassName("com.miui.securitycenter", cls)
-                        .putExtra("extra_pkgname", packageName),
+        when (getOemBrand()) {
+            "xiaomi" -> {
+                val candidates = listOf(
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity",
+                    "com.miui.permcenter.permissions.AppPermissionsEditorActivity",
                 )
-                return true
-            } catch (e: Exception) {
-                Log.d(TAG, "打开 $cls 失败，尝试下一个: ${e.message}")
+                for (cls in candidates) {
+                    try {
+                        startActivity(
+                            Intent("miui.intent.action.APP_PERM_EDITOR")
+                                .setClassName("com.miui.securitycenter", cls)
+                                .putExtra("extra_pkgname", packageName),
+                        )
+                        return true
+                    } catch (e: Exception) {
+                        Log.d(TAG, "打开 $cls 失败，尝试下一个: ${e.message}")
+                    }
+                }
+            }
+            "vivo" -> {
+                val candidates = listOf(
+                    ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"),
+                    ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.FloatWindowManager"),
+                )
+                for (cmp in candidates) {
+                    try {
+                        startActivity(
+                            Intent().setComponent(cmp).putExtra("packagename", packageName),
+                        )
+                        return true
+                    } catch (e: Exception) {
+                        Log.d(TAG, "打开 vivo 权限页 ${cmp.shortClassName} 失败: ${e.message}")
+                    }
+                }
+            }
+            "oppo" -> {
+                val candidates = listOf(
+                    ComponentName("com.coloros.safecenter", "com.coloros.safecenter.sysfloatwindow.FloatWindowListActivity"),
+                    ComponentName("com.oplus.safecenter", "com.oplus.safecenter.sysfloatwindow.FloatWindowListActivity"),
+                )
+                if (tryStartComponents(candidates)) return true
+            }
+            "huawei", "honor" -> {
+                val candidates = listOf(
+                    ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.addviewmonitor.AddViewMonitorActivity"),
+                    ComponentName("com.hihonor.systemmanager", "com.hihonor.systemmanager.addviewmonitor.AddViewMonitorActivity"),
+                )
+                if (tryStartComponents(candidates)) return true
             }
         }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                    .setData(Uri.fromParts("package", packageName, null)),
+            )
+            return true
+        } catch (e: Exception) {
+            Log.d(TAG, "打开悬浮窗设置页失败，降级应用详情: ${e.message}")
+        }
+        return openAppDetailsSettings()
+    }
+
+    private fun tryStartComponents(components: List<ComponentName>): Boolean {
+        for (cmp in components) {
+            try {
+                startActivity(Intent().setComponent(cmp))
+                return true
+            } catch (e: Exception) {
+                Log.d(TAG, "启动组件 ${cmp.flattenToShortString()} 失败: ${e.message}")
+            }
+        }
+        return false
+    }
+
+    private fun openAppDetailsSettings(): Boolean {
         return try {
             startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)

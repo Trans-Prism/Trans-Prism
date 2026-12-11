@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/meds_widget_service.dart';
 import '../services/oem_permission_service.dart';
 import '../services/permission_manager.dart';
-import 'gradient_icon.dart';
+import 'app_dialog.dart';
 
 // =============================================================================
 // BatteryOptimizationGuideCard — 「通知到达率优化」状态检测卡片
@@ -37,10 +37,23 @@ class _BatteryOptimizationGuideCardState
 
   /// 本机是否小米系（小米 / 红米 / POCO / 澎湃 OS）——
   /// 只有这类机型才有「后台弹出界面」这个权限项
-  bool _isMiui = false;
+  /// 设备归一化厂商标识：xiaomi / vivo / oppo / huawei / honor / meizu / samsung / other
+  String _oemBrand = 'other';
 
-  /// 「后台弹出界面」是否已允许（仅小米系有意义）
+  /// 需要引导「后台弹出界面」的国产 ROM
+  bool get _needsBgPopupGuide => const {
+        'xiaomi',
+        'vivo',
+        'oppo',
+        'huawei',
+        'honor',
+      }.contains(_oemBrand);
+
+  /// 「后台弹出界面」是否已允许
   bool _bgPopupAllowed = false;
+
+  /// 「用药提醒」通知渠道是否健康（开关开启且 importance >= HIGH）
+  bool _channelHealthy = true;
 
   /// 小组件点击自检；null = 非 Android 或读取失败（UI 隐藏该块）
   WidgetClickDiag? _clickDiag;
@@ -60,16 +73,27 @@ class _BatteryOptimizationGuideCardState
   Future<void> _refreshStatuses() async {
     setState(() => _loading = true);
     final statuses = await _permManager.checkPermissionStatuses();
-    final isMiui = await OemPermissionService.isMiuiFamily();
+    final brand = await OemPermissionService.getOemBrand();
+    final needsPopup = const {
+      'xiaomi',
+      'vivo',
+      'oppo',
+      'huawei',
+      'honor',
+    }.contains(brand);
     final bgPopup =
-        isMiui ? await OemPermissionService.isBackgroundPopupAllowed() : true;
+        needsPopup ? await OemPermissionService.isBackgroundPopupAllowed() : true;
+    final channelHealthy =
+        await OemPermissionService.isNotificationChannelHealthy(
+            'medication_reminders');
     final diag = await MedsWidgetService.clickDiag();
     final overlay = await _permManager.hasSystemAlertWindow();
     if (mounted) {
       setState(() {
         _statuses = statuses;
-        _isMiui = isMiui;
+        _oemBrand = brand;
         _bgPopupAllowed = bgPopup;
+        _channelHealthy = channelHealthy;
         _clickDiag = diag;
         _overlayGranted = overlay;
         _loading = false;
@@ -179,6 +203,16 @@ class _BatteryOptimizationGuideCardState
               const Divider(height: 1, indent: 0),
               _buildStatusItem(
                 isDark: isDark,
+                icon: Icons.campaign_outlined,
+                title: '用药提醒通知渠道',
+                granted: _channelHealthy,
+                grantedLabel: '高优先级正常',
+                deniedLabel: '被降级/静音？去恢复',
+                onDeniedTap: () => _handleOpenChannelSettings(context),
+              ),
+              const Divider(height: 1, indent: 0),
+              _buildStatusItem(
+                isDark: isDark,
                 icon: Icons.battery_charging_full_outlined,
                 title: '忽略电池优化',
                 granted: _statuses['battery_optimization'] ?? false,
@@ -203,8 +237,8 @@ class _BatteryOptimizationGuideCardState
                 // 如果电池优化已允许，标记为黄色「建议确认」
                 // 如果未允许，标记为红色「强烈建议」
               ),
-              // 小米 / 澎湃 OS 专属：该权限默认拒绝，会拦掉小组件点击后的 Activity 启动
-              if (_isMiui) ...[
+              // 国产定制 ROM 专属：后台弹出界面默认常被拒绝，会拦掉小组件点击后的 Activity 启动
+              if (_needsBgPopupGuide) ...[
                 const Divider(height: 1, indent: 0),
                 _buildStatusItem(
                   isDark: isDark,
@@ -361,8 +395,6 @@ class _BatteryOptimizationGuideCardState
   }) {
     final textColor =
         isDark ? const Color(0xFFEDEDF0) : const Color(0xFF333333);
-    final secondaryColor =
-        isDark ? const Color(0xFF8E8E96) : const Color(0xFF8A8A86);
     final okColor = isDark ? const Color(0xFF6BBE7A) : const Color(0xFF4CAF50);
     final warnColor =
         isDark ? const Color(0xFFE57373) : const Color(0xFFC44A4A);
@@ -450,41 +482,13 @@ class _BatteryOptimizationGuideCardState
 
       if (!granted) {
         // 如果用户拒绝，引导到系统设置
-        final shouldOpenSettings = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: Row(
-              children: [
-                Icon(Icons.info_outline,
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFFE5E5EA)
-                        : const Color(0xFF333338)),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    '需要手动授权',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
-            ),
-            content: const Text(
-              '系统拒绝了此次授权申请，请前往系统设置中手动开启。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('暂不'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                style: FilledButton.styleFrom(
-                  backgroundColor: Theme.of(context).colorScheme.primary,
-                ),
-                child: const Text('去系统设置'),
-              ),
-            ],
-          ),
+        final shouldOpenSettings = await AppDialog.confirm(
+          context,
+          icon: Icons.info_outline,
+          title: '需要手动授权',
+          message: '系统拒绝了此次授权申请，请前往系统设置中手动开启。',
+          cancelText: '暂不',
+          confirmText: '去系统设置',
         );
         if (shouldOpenSettings == true && mounted) {
           await _permManager.openAppSettings();
@@ -495,87 +499,61 @@ class _BatteryOptimizationGuideCardState
 
   /// 引导用户前往自启动设置
   Future<void> _handleOpenAutoStart(BuildContext context) async {
-    final shouldOpen = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.power_settings_new_rounded,
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFFE5E5EA)
-                    : const Color(0xFF333338)),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                '厂商后台自启动',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        ),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '不同手机品牌（小米、华为、OPPO、vivo 等）的后台管理策略不同，'
-              'APP 无法直接代码授权自启动。请按以下步骤操作：',
-              style: TextStyle(fontSize: 13, height: 1.5),
-            ),
-            SizedBox(height: 12),
-            _StepLabel(
-              number: '1',
-              text: '在系统设置中搜索「自启动」或「后台管理」',
-            ),
-            SizedBox(height: 6),
-            _StepLabel(
-              number: '2',
-              text: '找到「Trans Prism」并开启自启动开关',
-            ),
-            SizedBox(height: 6),
-            _StepLabel(
-              number: '3',
-              text: '在近期任务列表中将本应用下划锁定 🔒',
-            ),
-            SizedBox(height: 14),
-            Text(
-              '小米 / 澎湃 OS 请额外确认以下两项：',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                height: 1.5,
-              ),
-            ),
-            SizedBox(height: 8),
-            _StepLabel(
-              number: '4',
-              text: '省电策略改为「无限制」\n'
-                  '（设置 → 应用设置 → 应用管理 → Trans Prism → 省电策略）。'
-                  '被系统强行停止后，桌面小组件会变成灰色占位图且点击无反应。',
-            ),
-            SizedBox(height: 6),
-            _StepLabel(
-              number: '5',
-              text: '开启「后台弹出界面」\n'
-                  '（设置 → 应用设置 → Trans Prism → 权限管理 → 后台弹出界面）。'
-                  '该权限在澎湃 OS 上默认关闭，未开启时点桌面小组件不会打开 App。',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('稍后'),
+    final shouldOpen = await AppDialog.confirm(
+      context,
+      icon: Icons.power_settings_new_rounded,
+      title: '厂商后台自启动',
+      content: const Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '不同手机品牌（小米、华为、OPPO、vivo 等）的后台管理策略不同，'
+            'APP 无法直接代码授权自启动。请按以下步骤操作：',
+            style: TextStyle(fontSize: 13, height: 1.5),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
+          SizedBox(height: 12),
+          _StepLabel(
+            number: '1',
+            text: '在系统设置中搜索「自启动」或「后台管理」',
+          ),
+          SizedBox(height: 6),
+          _StepLabel(
+            number: '2',
+            text: '找到「Trans Prism」并开启自启动开关',
+          ),
+          SizedBox(height: 6),
+          _StepLabel(
+            number: '3',
+            text: '在近期任务列表中将本应用下划锁定 🔒',
+          ),
+          SizedBox(height: 14),
+          Text(
+            '小米 / 澎湃 OS 请额外确认以下两项：',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              height: 1.5,
             ),
-            child: const Text('去系统设置'),
+          ),
+          SizedBox(height: 8),
+          _StepLabel(
+            number: '4',
+            text: '省电策略改为「无限制」\n'
+                '（设置 → 应用设置 → 应用管理 → Trans Prism → 省电策略）。'
+                '被系统强行停止后，桌面小组件会变成灰色占位图且点击无反应。',
+          ),
+          SizedBox(height: 6),
+          _StepLabel(
+            number: '5',
+            text: '开启「后台弹出界面」\n'
+                '（设置 → 应用设置 → Trans Prism → 权限管理 → 后台弹出界面）。'
+                '该权限在澎湃 OS 上默认关闭，未开启时点桌面小组件不会打开 App。',
           ),
         ],
       ),
+      cancelText: '稍后',
+      confirmText: '去系统设置',
     );
     if (shouldOpen == true && mounted) {
       await _permManager.openAutoStartSettings();
@@ -583,65 +561,30 @@ class _BatteryOptimizationGuideCardState
   }
 
   /// 「显示在其他应用上层」引导 + 跳转。
-  ///
-  /// 这是小组件点击问题的**正解**：Android 10+ 的「后台启动 Activity 限制」（BAL）
-  /// 会拦掉「从后台拉起 App」，而小组件点击正是这种操作 ——
-  /// 表现为「刚看完 App 时能点开，过一阵就点不开了」。
-  ///
-  /// Android 的 BAL 豁免清单里有一条：**持有 `SYSTEM_ALERT_WINDOW` 的应用**。
-  /// 该权限必须用户手动授予，所以这里做「检测 → 说明 → 跳转 → 回来自动刷新」。
   Future<void> _handleOpenOverlayPermission(BuildContext context) async {
-    final shouldOpen = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(
-              Icons.layers_outlined,
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFFE5E5EA)
-                  : const Color(0xFF333338),
-            ),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                '显示在其他应用上层',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        ),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '系统限制应用在「后台」启动界面。桌面小组件的点击正属于这种操作，'
-              '所以未开启时会出现「点小组件打不开、或者要点很多次」。',
-              style: TextStyle(fontSize: 13, height: 1.5),
-            ),
-            SizedBox(height: 12),
-            _StepLabel(number: '1', text: '点下方「去开启」，进入本应用的悬浮窗开关'),
-            SizedBox(height: 6),
-            _StepLabel(number: '2', text: '打开「允许显示在其他应用上层」'),
-            SizedBox(height: 6),
-            _StepLabel(number: '3', text: '返回桌面再点小组件，即可稳定打开'),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('稍后'),
+    final shouldOpen = await AppDialog.confirm(
+      context,
+      icon: Icons.layers_outlined,
+      title: '显示在其他应用上层',
+      content: const Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '系统限制应用在「后台」启动界面。桌面小组件的点击正属于这种操作，'
+            '所以未开启时会出现「点小组件打不开、或者要点很多次」。',
+            style: TextStyle(fontSize: 13, height: 1.5),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
-            ),
-            child: const Text('去开启'),
-          ),
+          SizedBox(height: 12),
+          _StepLabel(number: '1', text: '点下方「去开启」，进入本应用的悬浮窗开关'),
+          SizedBox(height: 6),
+          _StepLabel(number: '2', text: '打开「允许显示在其他应用上层」'),
+          SizedBox(height: 6),
+          _StepLabel(number: '3', text: '返回桌面再点小组件，即可稳定打开'),
         ],
       ),
+      cancelText: '稍后',
+      confirmText: '去开启',
     );
     if (shouldOpen == true && mounted) {
       await _permManager.requestSystemAlertWindow();
@@ -649,67 +592,72 @@ class _BatteryOptimizationGuideCardState
     }
   }
 
-  /// 小米 / 澎湃 OS：「后台弹出界面」引导 + 跳转
-  ///
-  /// 这条是「桌面小组件点了不弹应用」的直接嫌疑：小组件点击要走
-  /// `PendingIntent → 中转 Activity → MainActivity`，而该权限默认拒绝、
-  /// 会拦掉后台的 Activity 启动。卡片本身渲染不受影响，所以用户看到的是
-  /// 「显示正常但点了没反应」。
-  Future<void> _handleOpenBackgroundPopup(BuildContext context) async {
-    final shouldOpen = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(
-              Icons.widgets_outlined,
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFFE5E5EA)
-                  : const Color(0xFF333338),
-            ),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                '后台弹出界面',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        ),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '小米 / 澎湃 OS 的「后台弹出界面」权限默认是关闭的。'
-              '关闭时，点桌面用药小组件不会打开 App（卡片显示正常，但点了没反应）。',
-              style: TextStyle(fontSize: 13, height: 1.5),
-            ),
-            SizedBox(height: 12),
-            _StepLabel(number: '1', text: '点下方「去开启」，进入权限管理页'),
-            SizedBox(height: 6),
-            _StepLabel(number: '2', text: '找到「后台弹出界面」并选择「允许」'),
-            SizedBox(height: 6),
-            _StepLabel(
-              number: '3',
-              text: '回到桌面再点一次小组件即可正常打开',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('稍后'),
+  /// 「用药提醒通知渠道」恢复引导 + 跳转
+  Future<void> _handleOpenChannelSettings(BuildContext context) async {
+    final shouldOpen = await AppDialog.confirm(
+      context,
+      icon: Icons.campaign_outlined,
+      title: '恢复用药提醒通知渠道',
+      content: const Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '检测到「用药提醒」通知渠道被系统降级、静音或折叠。这会导致到点不响铃、不震动或锁屏看不到提醒。',
+            style: TextStyle(fontSize: 13, height: 1.5),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
-            ),
-            child: const Text('去开启'),
+          SizedBox(height: 12),
+          _StepLabel(number: '1', text: '点下方「去设置」直达本渠道通知页'),
+          SizedBox(height: 6),
+          _StepLabel(number: '2', text: '开启「允许通知」、打开响铃与震动，关闭「不重要通知折叠」'),
+          SizedBox(height: 6),
+          _StepLabel(number: '3', text: '若支持重要程度选项，请设为「紧急 / 重要」并允许锁屏显示'),
+        ],
+      ),
+      cancelText: '稍后',
+      confirmText: '去设置',
+    );
+    if (shouldOpen == true && mounted) {
+      await OemPermissionService.openNotificationChannelSettings(
+          'medication_reminders');
+      if (mounted) await _refreshStatuses();
+    }
+  }
+
+  /// 「后台弹出界面」引导 + 跳转
+  Future<void> _handleOpenBackgroundPopup(BuildContext context) async {
+    final oemHint = switch (_oemBrand) {
+      'xiaomi' => '小米 / HyperOS：进入「权限管理 → 后台弹出界面 → 允许」。',
+      'vivo' => 'vivo / OriginOS：在 i 管家「应用权限 → 后台弹出界面」中开启。',
+      'oppo' => 'OPPO / 一加 / 真我：在「权限与隐私 → 悬浮窗 / 后台弹出」中开启。',
+      'huawei' || 'honor' => '华为 / 荣耀：在「手机管家 → 应用启动管理 / 悬浮窗」中允许后台弹窗。',
+      _ => '请在系统权限管理中开启「后台弹出界面」或「允许显示在其他应用上层」。',
+    };
+    final shouldOpen = await AppDialog.confirm(
+      context,
+      icon: Icons.widgets_outlined,
+      title: '后台弹出界面',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '当前机型在后台启动界面时可能会拦截桌面小组件点击或通知跳转。$oemHint',
+            style: const TextStyle(fontSize: 13, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          const _StepLabel(number: '1', text: '点下方「去开启」，进入权限管理页'),
+          const SizedBox(height: 6),
+          const _StepLabel(number: '2', text: '开启「后台弹出界面」与「关联启动 / 悬浮窗」'),
+          const SizedBox(height: 6),
+          const _StepLabel(
+            number: '3',
+            text: '回到桌面再点一次小组件即可正常打开',
           ),
         ],
       ),
+      cancelText: '稍后',
+      confirmText: '去开启',
     );
     if (shouldOpen == true && mounted) {
       await OemPermissionService.openBackgroundPopupSettings();

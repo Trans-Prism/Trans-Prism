@@ -8,7 +8,9 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../services/tracker_port_config.dart';
+import '../services/tracker_update_service.dart';
 import '../utils/data_migration_service.dart';
+import '../widgets/app_dialog.dart';
 
 // ========================
 // MIME 类型映射
@@ -43,6 +45,12 @@ String _mimeFor(String path) {
 class _LocalTrackerServer {
   HttpServer? _server;
   bool _started = false;
+  String? _docDirPath;
+
+  static const int _maxAssetCacheBytes = 32 * 1024 * 1024;
+  final Map<String, Uint8List> _assetCache = {};
+  int _assetCacheBytes = 0;
+  int _cachedEpoch = -1;
 
   /// 本次进程内已确定的端口（static：App 进程存活期间固定）。
   /// 端口配置（智能/自定义）变更在**重启应用后**才生效——即使 TrackerScreen
@@ -85,6 +93,7 @@ class _LocalTrackerServer {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     _started = true;
     _sessionPort = _server!.port;
+    _docDirPath ??= (await getApplicationDocumentsDirectory()).path;
 
     // 持久化实际绑定端口，后续启动复用（保持 origin 稳定）
     await TrackerPortConfig.saveBoundPort(_server!.port);
@@ -107,13 +116,28 @@ class _LocalTrackerServer {
       requestPath = 'index.html';
     }
 
-    final docDir = await getApplicationDocumentsDirectory();
-    final sandboxedFile = File('${docDir.path}/hrt_tracker/$requestPath');
+    final currentEpoch = TrackerUpdateService.cacheEpoch;
+    if (_cachedEpoch != currentEpoch) {
+      _assetCache.clear();
+      _assetCacheBytes = 0;
+      _cachedEpoch = currentEpoch;
+    }
+
+    final cached = _assetCache[requestPath];
+    if (cached != null) {
+      _sendBytes(request, cached, requestPath);
+      return;
+    }
+
+    final docPath =
+        _docDirPath ??= (await getApplicationDocumentsDirectory()).path;
+    final sandboxedFile = File('$docPath/hrt_tracker/$requestPath');
 
     // 1. 优先尝试从沙盒 (热更新目录) 读取
     if (await sandboxedFile.exists()) {
       try {
         final bytes = await sandboxedFile.readAsBytes();
+        _putAssetCache(requestPath, bytes);
         _sendBytes(request, bytes, requestPath);
         return;
       } catch (e) {
@@ -127,14 +151,21 @@ class _LocalTrackerServer {
       final byteData = await rootBundle.load(assetPath);
       final bytes = byteData.buffer
           .asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
+      _putAssetCache(requestPath, bytes);
       _sendBytes(request, bytes, requestPath);
     } catch (e) {
       // SPA 路由容错：如果找不到，回退到 index.html
       if (requestPath != 'index.html') {
         try {
-          final sandboxedIndex = File('${docDir.path}/hrt_tracker/index.html');
+          final cachedIndex = _assetCache['index.html'];
+          if (cachedIndex != null) {
+            _sendBytes(request, cachedIndex, 'index.html');
+            return;
+          }
+          final sandboxedIndex = File('$docPath/hrt_tracker/index.html');
           if (await sandboxedIndex.exists()) {
             final bytes = await sandboxedIndex.readAsBytes();
+            _putAssetCache('index.html', bytes);
             _sendBytes(request, bytes, 'index.html');
             return;
           }
@@ -142,6 +173,7 @@ class _LocalTrackerServer {
               await rootBundle.load('assets/hrt_tracker/index.html');
           final bytes = byteData.buffer
               .asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
+          _putAssetCache('index.html', bytes);
           _sendBytes(request, bytes, 'index.html');
           return;
         } catch (_) {}
@@ -151,11 +183,20 @@ class _LocalTrackerServer {
     }
   }
 
+  void _putAssetCache(String key, Uint8List bytes) {
+    if (_assetCacheBytes + bytes.length > _maxAssetCacheBytes) return;
+    if (!_assetCache.containsKey(key)) {
+      _assetCache[key] = bytes;
+      _assetCacheBytes += bytes.length;
+    }
+  }
+
   void _sendBytes(HttpRequest request, List<int> bytes, String path) {
     try {
       request.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.parse(_mimeFor(path))
+        ..headers.contentLength = bytes.length
         ..headers.set('Cache-Control', 'no-cache') // 确保热更新实时生效，不使用缓存
         ..add(bytes);
     } catch (e) {
@@ -262,30 +303,22 @@ class _TrackerScreenState extends State<TrackerScreen>
     setState(() => _licenseVisible = false);
   }
 
-  void _showLicenseDismissDialog() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('关闭开源声明'),
-        content: const Text('您可以选择仅本次关闭（下次进入仍会显示）或以后都不显示。'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() => _licenseVisible = false);
-            },
-            child: const Text('仅本次关闭'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _dismissLicensePermanently();
-            },
-            child: const Text('不再显示'),
-          ),
-        ],
-      ),
+  Future<void> _showLicenseDismissDialog() async {
+    final permanent = await AppDialog.show<bool>(
+      context,
+      title: '关闭开源声明',
+      message: '您可以选择仅本次关闭（下次进入仍会显示）或以后都不显示。',
+      actions: const [
+        AppDialogAction<bool>(label: '仅本次关闭', value: false),
+        AppDialogAction<bool>(label: '不再显示', value: true, isPrimary: true),
+      ],
     );
+    if (!mounted || permanent == null) return;
+    if (permanent) {
+      await _dismissLicensePermanently();
+    } else {
+      setState(() => _licenseVisible = false);
+    }
   }
 
   @override

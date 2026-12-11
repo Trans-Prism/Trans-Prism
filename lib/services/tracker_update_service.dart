@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:flutter/foundation.dart';
 
 import 'dns_safe_network_service.dart';
@@ -34,6 +35,9 @@ class TrackerUpdateService {
 
   static const String _prefsKeyHash = 'tracker_hash';
 
+  /// 供本地 Tracker HTTP 内存缓存感知热更新并自动失效的自增代号
+  static int cacheEpoch = 0;
+
   bool _isUpdating = false;
   bool get isUpdating => _isUpdating;
 
@@ -56,7 +60,7 @@ class TrackerUpdateService {
       await _recoverFromCrash();
 
       // ── Step 1: 从 R2 获取 tracker 版本信息 ──
-      final latestJsonUrl = '$baseUpdateUrl/vp-builder/latest/tracker_latest.json';
+      const latestJsonUrl = '$baseUpdateUrl/vp-builder/latest/tracker_latest.json';
       debugPrint(
           '[TrackerUpdateService] Checking for updates at $latestJsonUrl...');
 
@@ -103,7 +107,7 @@ class TrackerUpdateService {
       debugPrint(
           '[TrackerUpdateService] Downloaded zip to ${tempZipFile.path}. Unzipping...');
 
-      // ── Step 3: 分阶段解压到 staging 目录 ──
+      // ── Step 3: 在后台 Isolate 流式解压到 staging 目录 ──
       final docDir = await getApplicationDocumentsDirectory();
       final stagingDir = Directory('${docDir.path}/hrt_tracker_staging');
 
@@ -113,21 +117,9 @@ class TrackerUpdateService {
       await stagingDir.create(recursive: true);
 
       try {
-        final bytes = await tempZipFile.readAsBytes();
-        final archive = ZipDecoder().decodeBytes(bytes);
-
-        for (final file in archive) {
-          final filename = file.name;
-          if (file.isFile) {
-            final fileData = file.content as List<int>;
-            final outFile = File('${stagingDir.path}/$filename');
-            await outFile.create(recursive: true);
-            await outFile.writeAsBytes(fileData, flush: true);
-          } else {
-            final outDir = Directory('${stagingDir.path}/$filename');
-            await outDir.create(recursive: true);
-          }
-        }
+        await Isolate.run(
+          () => _extractTrackerZipSync(tempZipFile.path, stagingDir.path),
+        );
       } catch (e) {
         debugPrint(
             '[TrackerUpdateService] Extraction failed, cleaning up staging: $e');
@@ -159,6 +151,7 @@ class TrackerUpdateService {
       }
 
       await stagingDir.rename(targetDir.path);
+      cacheEpoch++;
 
       // ── Step 6: 清理 backup ──
       if (await backupDir.exists()) {
@@ -203,5 +196,29 @@ class TrackerUpdateService {
       debugPrint(
           '[TrackerUpdateService] Recovery cleanup error (non-fatal): $e');
     }
+  }
+}
+
+void _extractTrackerZipSync(String zipPath, String stagingPath) {
+  final input = InputFileStream(zipPath);
+  try {
+    final archive = ZipDecoder().decodeBuffer(input);
+    for (final file in archive) {
+      final filename = file.name;
+      if (file.isFile) {
+        final outFile = File('$stagingPath/$filename');
+        outFile.parent.createSync(recursive: true);
+        final out = OutputFileStream(outFile.path);
+        try {
+          file.writeContent(out);
+        } finally {
+          out.close();
+        }
+      } else {
+        Directory('$stagingPath/$filename').createSync(recursive: true);
+      }
+    }
+  } finally {
+    input.close();
   }
 }

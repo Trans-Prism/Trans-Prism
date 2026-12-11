@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/permission_manager.dart';
+import 'app_dialog.dart';
 
 // =============================================================================
 // BatteryOptimizationDialog — 「如何确保不错过吃药时间？」醒目弹窗
@@ -9,17 +10,17 @@ import '../services/permission_manager.dart';
 //   用户开启某个药物的用药提醒时，检测到「忽略电池优化」未授权
 //
 // 视觉风格：
-//   顶部大号警告图标 + 醒目的标题 + 分步引导 + 强调色 CTA 按钮
+//   顶部大号警告图标 + 醒目的标题 + 分步引导 + 强调色 CTA 按钮（基于 AppDialog 自绘容器）
 // =============================================================================
 class BatteryOptimizationDialog {
   /// 弹出保活配置引导弹窗
   ///
   /// 返回 `true` 表示用户点击了「去配置」，`false` 表示「稍后再说」
   static Future<bool?> show(BuildContext context) {
-    return showDialog<bool>(
-      context: context,
+    return AppDialog.custom<bool>(
+      context,
       barrierDismissible: false, // 强提醒，不可点击外部关闭
-      builder: (ctx) => const _BatteryOptimizationDialogBody(),
+      builder: (_) => const _BatteryOptimizationDialogBody(),
     );
   }
 }
@@ -55,153 +56,168 @@ class _BatteryOptimizationDialogBodyState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final surfaceColor = isDark ? const Color(0xFF24242C) : Colors.white;
 
-    return AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-      ),
-      backgroundColor: surfaceColor,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // ── 顶部大号警告图标 ──
-          Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(
-              color: const Color(0xFFE57373).withOpacity(0.1),
-              borderRadius: BorderRadius.circular(36),
-            ),
-            child: const Icon(
-              Icons.notifications_off_rounded,
-              size: 40,
-              color: Color(0xFFE57373),
-            ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // ── 顶部大号警告图标 ──
+        Container(
+          width: 72,
+          height: 72,
+          decoration: BoxDecoration(
+            color: const Color(0xFFE57373).withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(36),
           ),
-          const SizedBox(height: 20),
-
-          // ── 醒目标题 ──
-          const Text(
-            '如何确保不错过吃药时间？',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              height: 1.3,
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          // ── 警告说明 ──
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFA726).withOpacity(0.08),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: const Color(0xFFFFA726).withOpacity(0.2),
-              ),
-            ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.warning_amber_rounded,
-                        size: 18, color: Color(0xFFFFA726)),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '安卓系统可能会为了省电而杀掉提醒，'
-                        '导致您错过用药时间！',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          height: 1.4,
-                          color: Color(0xFFFFA726),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
-
-          // ── 分步引导 ──
-          const Text(
-            '请务必完成以下设置：',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              height: 1.3,
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          _buildStep(
-            number: '1',
-            icon: Icons.battery_charging_full_outlined,
-            title: '允许 App 后台运行及自启动',
-            subtitle: '在系统设置中关闭电池优化',
-          ),
-          const SizedBox(height: 10),
-          _buildStep(
-            number: '2',
-            icon: Icons.lock_outline,
-            title: '在多任务界面将本 App 下划上锁 🔒',
-            subtitle: '防止一键清理时被误杀',
-          ),
-
-          const SizedBox(height: 8),
-        ],
-      ),
-      actions: [
-        // ── 跳过按钮 ──
-        TextButton(
-          onPressed: _navigating ? null : () => Navigator.pop(context, false),
-          child: Text(
-            '稍后再说',
-            style: TextStyle(
-              color: isDark ? Colors.grey.shade400 : Colors.grey.shade500,
-              fontWeight: FontWeight.w500,
-            ),
+          child: const Icon(
+            Icons.notifications_off_rounded,
+            size: 40,
+            color: Color(0xFFE57373),
           ),
         ),
-        // ── 主按钮：去配置 ──
-        Expanded(
-          child: SizedBox(
-            height: 48,
-            child: FilledButton.icon(
-              onPressed: _navigating ? null : _handleGoSettings,
-              icon: _navigating
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.settings_rounded, size: 20),
-              label: Text(_navigating ? '跳转中...' : '去配置'),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFE57373),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
+        const SizedBox(height: 20),
+
+        // ── 醒目标题 ──
+        const Text(
+          '如何确保不错过吃药时间？',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            height: 1.3,
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // ── 警告说明 ──
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFA726).withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: const Color(0xFFFFA726).withValues(alpha: 0.2),
+            ),
+          ),
+          child: const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded,
+                  size: 18, color: Color(0xFFFFA726)),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '安卓系统可能会为了省电而杀掉提醒，'
+                  '导致您错过用药时间！',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.4,
+                    color: Color(0xFFFFA726),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // ── 分步引导 ──
+        const Text(
+          '请务必完成以下设置：',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            height: 1.3,
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        _buildStep(
+          number: '1',
+          icon: Icons.battery_charging_full_outlined,
+          title: '允许 App 后台运行及自启动',
+          subtitle: '在系统设置中关闭电池优化',
+        ),
+        const SizedBox(height: 10),
+        _buildStep(
+          number: '2',
+          icon: Icons.lock_outline,
+          title: '在多任务界面将本 App 下划上锁 🔒',
+          subtitle: '防止一键清理时被误杀',
+        ),
+        const SizedBox(height: 20),
+
+        // ── 底部动作区 ──
+        Row(
+          children: [
+            GestureDetector(
+              onTap:
+                  _navigating ? null : () => Navigator.pop(context, false),
+              child: Container(
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.06)
+                      : Colors.black.withValues(alpha: 0.05),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                textStyle: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
+                child: Text(
+                  '稍后再说',
+                  style: TextStyle(
+                    color: isDark
+                        ? Colors.grey.shade400
+                        : Colors.grey.shade600,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: GestureDetector(
+                onTap: _navigating ? null : _handleGoSettings,
+                child: Container(
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE57373),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (_navigating)
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.settings_rounded,
+                          size: 20,
+                          color: Colors.white,
+                        ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _navigating ? '跳转中...' : '去配置',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );

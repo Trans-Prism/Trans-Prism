@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
 
+import 'oem_permission_service.dart';
+
 /// =============================================================================
 /// PermissionManager — 权限与保活管理单例
 ///
@@ -31,10 +33,9 @@ class PermissionManager {
   Future<bool> requestNotificationPermission() async {
     debugPrint('🔐 [PermissionManager] requestNotificationPermission()');
 
-    // Android 12 及以下无需请求通知权限
-    if (Platform.isAndroid && Platform.version.startsWith('1')) {
-      // 极早期版本兜底
-      return true;
+    if (Platform.isAndroid) {
+      final current = await ph.Permission.notification.status;
+      if (current.isGranted) return true;
     }
 
     final status = await ph.Permission.notification.request();
@@ -114,6 +115,12 @@ class PermissionManager {
   /// 无法通过单一 API 授权，只能通过 [openAppSettings] 引导用户手动开启。
   Future<bool> openAutoStartSettings() async {
     debugPrint('🔐 [PermissionManager] openAutoStartSettings()');
+
+    final oemOpened = await OemPermissionService.openAutoStartSettings();
+    if (oemOpened) {
+      debugPrint('🔐 [PermissionManager] OemPermissionService.openAutoStartSettings → true');
+      return true;
+    }
 
     final settingsOpened = await ph.openAppSettings();
     debugPrint('🔐 [PermissionManager] openAppSettings → $settingsOpened');

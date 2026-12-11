@@ -196,7 +196,7 @@ class _BrandedToastWidgetState extends State<_BrandedToastWidget>
     final isCustomColor = widget.backgroundColor != null;
 
     return Positioned(
-      top: MediaQuery.of(context).padding.top + 8,
+      top: MediaQuery.paddingOf(context).top + 8,
       left: 16,
       right: 16,
       child: SlideTransition(

@@ -38,7 +38,7 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     var tokens = GlassTheme.of(context);
-    if (tokens.isEnabled && MediaQuery.of(context).accessibleNavigation) {
+    if (tokens.isEnabled && MediaQuery.accessibleNavigationOf(context)) {
       tokens = tokens.toReducedTransparency();
     }
 

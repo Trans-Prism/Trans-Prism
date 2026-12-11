@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../constants/injection_templates.dart';
 import '../services/medication_service.dart';
 import '../storage/medication_profile_repository.dart';
+import 'app_dialog.dart';
 
 /// 注射部位智能选择器
 ///
@@ -142,97 +143,81 @@ class _InjectionSiteSelectorState extends State<InjectionSiteSelector> {
     final textColor =
         isDark ? const Color(0xFFEDEDF0) : const Color(0xFF333333);
 
-    final templateId = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          '选择轮换模板',
-          style: TextStyle(
-            fontWeight: FontWeight.w800,
-            color: textColor,
-          ),
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: injectionTemplates.entries.map((entry) {
-                final tid = entry.key;
-                final label = injectionTemplateLabels[tid] ?? tid;
-                final siteCount = entry.value.length;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Material(
-                    color:
-                        isDark ? const Color(0xFF24242C) : Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(12),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => Navigator.pop(ctx, tid),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 14),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.swap_horiz_rounded,
-                              color: Theme.of(context).colorScheme.primary,
-                              size: 22,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                label,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: textColor,
-                                ),
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withOpacity(0.1),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                '$siteCount 部位',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Theme.of(context).colorScheme.primary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.chevron_right,
-                              size: 20,
-                              color: Colors.grey.shade400,
-                            ),
-                          ],
+    final templateId = await AppDialog.show<String>(
+      context,
+      icon: Icons.swap_horiz_rounded,
+      title: '选择轮换模板',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: injectionTemplates.entries.map((entry) {
+          final tid = entry.key;
+          final label = injectionTemplateLabels[tid] ?? tid;
+          final siteCount = entry.value.length;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Material(
+              color: isDark ? const Color(0xFF2C2C36) : Colors.grey.shade100,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => Navigator.pop(context, tid),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.swap_horiz_rounded,
+                        color: Theme.of(context).colorScheme.primary,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: textColor,
+                          ),
                         ),
                       ),
-                    ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$siteCount 部位',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                        color: Colors.grey.shade400,
+                      ),
+                    ],
                   ),
-                );
-              }).toList(),
+                ),
+              ),
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-        ],
+          );
+        }).toList(),
       ),
+      actions: const [
+        AppDialogAction<String>(label: '取消'),
+      ],
     );
 
     if (!mounted) {

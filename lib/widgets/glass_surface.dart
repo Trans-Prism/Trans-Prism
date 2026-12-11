@@ -50,7 +50,7 @@ class GlassSurface extends StatelessWidget {
     var tokens = GlassTheme.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    if (tokens.isEnabled && MediaQuery.of(context).accessibleNavigation) {
+    if (tokens.isEnabled && MediaQuery.accessibleNavigationOf(context)) {
       tokens = tokens.toReducedTransparency();
     }
 

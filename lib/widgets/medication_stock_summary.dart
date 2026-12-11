@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
 import '../models/drug_model.dart';
+import '../models/medication_purchase.dart';
 import '../screens/inventory_dashboard_screen.dart';
 import '../services/medication_cost_service.dart';
+import '../services/medication_service.dart';
 import '../storage/medication_price_repository.dart';
 import '../utils/currency.dart';
 import 'glass_surface.dart';
@@ -24,8 +24,6 @@ class MedicationStockSummary extends StatefulWidget {
 }
 
 class _MedicationStockSummaryState extends State<MedicationStockSummary> {
-  static const String _storageKey = 'drug_inventory_list';
-
   List<Drug> _drugs = [];
   bool _isLoading = true;
 
@@ -39,28 +37,31 @@ class _MedicationStockSummaryState extends State<MedicationStockSummary> {
   }
 
   Future<void> _loadDrugs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final jsonStr = prefs.getString(_storageKey);
-    if (jsonStr != null && jsonStr.isNotEmpty) {
-      _drugs = Drug.listFromJson(jsonStr);
-      _drugs.sort((a, b) {
-        final aTime = a.nextDoseTime;
-        final bTime = b.nextDoseTime;
-        if (aTime == null && bTime == null) return 0;
-        if (aTime == null) return 1;
-        if (bTime == null) return -1;
-        return aTime.compareTo(bTime);
-      });
-    }
+    final drugsFuture = MedicationService.loadAllDrugs();
+    final purchasesFuture = MedicationPriceRepository()
+        .getAll()
+        .catchError((_) => <MedicationPurchase>[]);
+    final currencyFuture = CurrencyFormat.current();
+
+    final drugs = await drugsFuture;
+    drugs.sort((a, b) {
+      final aTime = a.nextDoseTime;
+      final bTime = b.nextDoseTime;
+      if (aTime == null && bTime == null) return 0;
+      if (aTime == null) return 1;
+      if (bTime == null) return -1;
+      return aTime.compareTo(bTime);
+    });
+    _drugs = drugs;
     if (!mounted) return;
 
     // 月花费摘要（仅统计已定价药物；没有则保持 null，UI 整段不显示）
     String? monthlyText;
     try {
-      final purchases = await MedicationPriceRepository().getAll();
+      final purchases = await purchasesFuture;
       final summary = MedicationCostService.summarize(_drugs, purchases);
       if (summary.pricedDrugCount > 0) {
-        final currency = await CurrencyFormat.current();
+        final currency = await currencyFuture;
         monthlyText =
             '月花费 ${CurrencyFormat.format(summary.totalMonthlyCost, currency)}';
       }

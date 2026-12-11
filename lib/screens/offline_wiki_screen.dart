@@ -8,6 +8,7 @@ import 'package:shelf_static/shelf_static.dart';
 
 import '../services/wiki_offline_service.dart';
 import '../services/wiki_race_service.dart';
+import '../services/wiki_zip_fs.dart';
 import '../widgets/wiki_browser_bar.dart';
 
 /// 统一的在线/离线双模 Wiki 阅读器
@@ -50,6 +51,7 @@ class _OfflineWikiScreenState extends State<OfflineWikiScreen> {
   bool _isLoading = true;
   bool _isOfflineMode = false;
   HttpServer? _localServer;
+  WikiZipFs? _zipFs;
   String? _errorMessage;
 
   /// 浏览器式底栏可后退 / 可前进状态
@@ -86,11 +88,19 @@ class _OfflineWikiScreenState extends State<OfflineWikiScreen> {
 
       if (offlineEnabled &&
           await WikiOfflineService.hasOfflineZip(widget.wikiType)) {
-        // ── 阅后即焚：现场解压 ZIP → 启动本地服务器 ──
+        // ── 零落盘直读 ZIP → 毫秒级启动本地服务器（不解压落盘，保阅后即焚隐私）──
+        final zipFs = await WikiOfflineService.openOfflineZipFs(widget.wikiType);
+        if (zipFs != null) {
+          debugPrint('[${widget.wikiType}] 离线直读 ZIP 模式，条目数: ${zipFs.entryCount}');
+          await _initOfflineModeFromZip(zipFs);
+          return;
+        }
+
+        // ── 兜底（如 ZIP64/特殊格式）：后台 Isolate 解压到临时目录 ──
         final sitePath =
             await WikiOfflineService.extractZipToTemp(widget.wikiType);
         if (sitePath != null) {
-          debugPrint('[${widget.wikiType}] 离线模式，sitePath: $sitePath');
+          debugPrint('[${widget.wikiType}] 离线回退解压模式，sitePath: $sitePath');
           await _initOfflineMode(sitePath);
           return;
         }
@@ -119,6 +129,81 @@ class _OfflineWikiScreenState extends State<OfflineWikiScreen> {
         _errorMessage = '初始化失败: $e';
       });
     }
+  }
+
+  /// 初始化零落盘离线模式：直接从 ZIP 按需读取并由本地 HTTP 服务器响应
+  Future<void> _initOfflineModeFromZip(WikiZipFs zipFs) async {
+    _zipFs = zipFs;
+    final effectiveIndexPath = zipFs.detectIndexPath(widget.localIndexPath);
+    debugPrint('[${widget.wikiType}] 直读 ZIP 探测到首页路径: $effectiveIndexPath');
+
+    Future<Response> zipHandler(Request request) async {
+      final rawPath = request.url.path;
+      final entry = zipFs.lookup(rawPath);
+      if (entry != null) {
+        final mime = mimeTypeForWikiPath(entry.name);
+        final bytes = await zipFs.readEntryBytes(
+          entry,
+          stripHttps: isTextAssetMime(mime),
+        );
+        if (bytes != null) {
+          final isImmutableAsset = entry.name.startsWith('assets/');
+          return Response.ok(
+            bytes,
+            headers: {
+              'content-type': mime,
+              'content-length': '${bytes.length}',
+              if (isImmutableAsset) 'cache-control': 'public, max-age=3600',
+            },
+          );
+        }
+      }
+
+      String decodedPath;
+      try {
+        decodedPath = Uri.decodeComponent(rawPath);
+      } catch (_) {
+        decodedPath = rawPath;
+      }
+      final samples = zipFs.samplePaths(limit: 50);
+      final buf = StringBuffer()
+        ..write(
+            "<html lang='zh'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1.0'></head>")
+        ..write(
+            "<body style='background:#1e1e2e;color:#cdd6f4;padding:20px;font-family:sans-serif;'>")
+        ..write("<h2>404 未找到资源</h2>")
+        ..write("<p>WebView 请求: <br><b style='color:#f38ba8;'>/$decodedPath</b></p>")
+        ..write("<p>ZIP 内部分已有路径示例：</p>")
+        ..write("<ul style='font-size:12px;color:#bac2de;word-break:break-all;'>");
+      for (final s in samples) {
+        buf.write('<li>$s</li>');
+      }
+      buf.write('</ul></body></html>');
+      return Response.ok(
+        buf.toString(),
+        headers: {'content-type': 'text/html; charset=utf-8'},
+      );
+    }
+
+    _localServer = await io.serve(zipHandler, 'localhost', _port);
+
+    final controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..loadRequest(Uri.parse('http://localhost:$_port$effectiveIndexPath'));
+    _attachNavDelegate(controller);
+
+    if (!mounted) {
+      await _localServer?.close(force: true);
+      _localServer = null;
+      await zipFs.close();
+      _zipFs = null;
+      return;
+    }
+    setState(() {
+      _controller = controller;
+      _isLoading = false;
+      _isOfflineMode = true;
+    });
   }
 
   /// 初始化离线模式：启动本地 HTTP 服务器
@@ -325,7 +410,8 @@ class _OfflineWikiScreenState extends State<OfflineWikiScreen> {
   @override
   void dispose() {
     _localServer?.close(force: true);
-    // 阅后即焚：关闭时删除临时解压目录，保留 ZIP
+    unawaited(_zipFs?.close());
+    // 阅后即焚：关闭时删除临时解压目录（若走过回退解压路径），保留 ZIP
     if (_isOfflineMode) {
       WikiOfflineService.cleanupExtracted(widget.wikiType);
     }

@@ -41,20 +41,26 @@ class GlassDialog extends StatelessWidget {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Container(
-            decoration: BoxDecoration(
-              color: surfaceColor ??
-                  (isDark ? const Color(0xFF24242C) : Colors.white),
-              borderRadius: BorderRadius.circular(radius),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: surfaceColor ??
+                      (isDark ? const Color(0xFF24242C) : Colors.white),
+                  borderRadius: BorderRadius.circular(radius),
+                ),
+                padding: padding,
+                child: child,
+              ),
             ),
-            padding: padding,
-            child: child,
           ),
         ),
       );
     }
 
-    if (MediaQuery.of(context).accessibleNavigation) {
+    if (MediaQuery.accessibleNavigationOf(context)) {
       tokens = tokens.toReducedTransparency();
     }
 
@@ -73,23 +79,29 @@ class GlassDialog extends StatelessWidget {
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: RepaintBoundary(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radius),
-              boxShadow: [
-                BoxShadow(
-                  color: tokens.shadowColor,
-                  blurRadius: tokens.shadowBlur,
-                  offset: tokens.shadowOffset,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: RepaintBoundary(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                boxShadow: [
+                  BoxShadow(
+                    color: tokens.shadowColor,
+                    blurRadius: tokens.shadowBlur,
+                    offset: tokens.shadowOffset,
+                  ),
+                ],
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: LiquidGlassLens(
+                  style: style,
+                  child: Padding(
+                    padding: padding,
+                    child: child,
+                  ),
                 ),
-              ],
-            ),
-            child: LiquidGlassLens(
-              style: style,
-              child: Padding(
-                padding: padding,
-                child: child,
               ),
             ),
           ),

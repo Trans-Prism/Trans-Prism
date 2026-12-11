@@ -1,8 +1,11 @@
 package com.daanser.transprism.widget
 
+import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import androidx.compose.runtime.Composable
 import androidx.glance.LocalContext
 import androidx.glance.action.Action
@@ -139,24 +142,41 @@ fun widgetClickAction(
     drugName: String? = null,
 ): Action {
     val context = LocalContext.current
-    val intent = Intent.makeMainActivity(
-        ComponentName(context, MainActivity::class.java),
-    ).apply {
+    val uriBuilder = Uri.Builder()
+        .scheme("transprism")
+        .authority("widget")
+        .appendPath(action)
+        .appendPath(drugId ?: "-")
+    if (!drugName.isNullOrBlank()) {
+        uriBuilder.appendQueryParameter("name", drugName)
+    }
+    val intent = Intent(Intent.ACTION_VIEW, uriBuilder.build()).apply {
+        component = ComponentName(context, MainActivity::class.java)
         addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
         )
-        data = Uri.parse("transprism://widget/$action/${drugId ?: "-"}")
         putExtra(MedsWidgetActions.EXTRA_ACTION, action)
         putExtra(MedsWidgetActions.EXTRA_DRUG_ID, drugId)
         putExtra(MedsWidgetActions.EXTRA_DRUG_NAME, drugName)
     }
+    val activityOptions: Bundle? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                )
+                .toBundle()
+        } else {
+            null
+        }
     // StartActivityIntentAction 是 Glance 的公开类，getStartActivityIntent 对它
     // 直接 `return action.intent` —— 这是 Glance 唯一支持的「自带 Intent」入口
     // （`when` 的 else 分支会抛异常，不能自己实现 StartActivityAction）。
     return StartActivityIntentAction(
         intent,
         MedsWidgetActions.params(action, drugId, drugName),
-        null,
+        activityOptions,
     )
 }

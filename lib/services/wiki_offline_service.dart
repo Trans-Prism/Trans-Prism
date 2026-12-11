@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'package:archive/archive_io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'wiki_zip_fs.dart';
 
 /// Wiki 离线模式服务（阅后即焚版）
 ///
@@ -25,14 +28,24 @@ class WikiOfflineService {
 
   static final WikiOfflineService instance = WikiOfflineService._();
 
+  static String? _cachedDocDirPath;
+
+  static Future<String> _docDirPath() async {
+    final cached = _cachedDocDirPath;
+    if (cached != null) return cached;
+    final docDir = await getApplicationDocumentsDirectory();
+    _cachedDocDirPath = docDir.path;
+    return docDir.path;
+  }
+
   // ==================================================================
   // 路径
   // ==================================================================
 
   /// 离线 ZIP 统一存放目录
   static Future<Directory> get offlineWikiDir async {
-    final docDir = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docDir.path}/offline_wiki');
+    final docPath = await _docDirPath();
+    final dir = Directory('$docPath/offline_wiki');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
@@ -53,8 +66,8 @@ class WikiOfflineService {
 
   /// 临时解压目录
   static Future<String> extractRootPath(String wikiType) async {
-    final docDir = await getApplicationDocumentsDirectory();
-    return '${docDir.path}/live_${wikiType}_site';
+    final docPath = await _docDirPath();
+    return '$docPath/live_${wikiType}_site';
   }
 
   // ==================================================================
@@ -106,6 +119,17 @@ class WikiOfflineService {
     }
   }
 
+  /// 打开零落盘直读 ZIP 虚拟文件系统（只解析 Central Directory，不解压落盘）。
+  static Future<WikiZipFs?> openOfflineZipFs(String wikiType) async {
+    try {
+      final path = await zipPath(wikiType);
+      return await WikiZipFs.open(path);
+    } catch (e) {
+      debugPrint('[$wikiType] 打开直读 ZIP 失败: $e');
+      return null;
+    }
+  }
+
   /// 现场解压 ZIP 到临时目录，返回实际站点路径
   ///
   /// 返回的 sitePath 会自动探测 ZIP 内是否含版本号子目录
@@ -113,7 +137,8 @@ class WikiOfflineService {
   /// 如果 ZIP 不存在或解压失败，返回 `null`。
   static Future<String?> extractZipToTemp(String wikiType) async {
     try {
-      final zipFile = File(await zipPath(wikiType));
+      final zipFilePath = await zipPath(wikiType);
+      final zipFile = File(zipFilePath);
       if (!await zipFile.exists()) return null;
 
       // 清理上一次解压残留
@@ -121,88 +146,90 @@ class WikiOfflineService {
 
       final extractDir = await extractRootPath(wikiType);
 
-      // 解压
-      final bytes = await zipFile.readAsBytes();
-      final archive = ZipDecoder().decodeBytes(bytes);
-      for (final f in archive) {
-        if (f.isFile) {
-          File('$extractDir/${f.name}')
-            ..createSync(recursive: true)
-            ..writeAsBytesSync(f.content as List<int>);
-        } else {
-          Directory('$extractDir/${f.name}').createSync(recursive: true);
-        }
-      }
-
-      // ── 精准探测站点根目录 ──
-      // 已知 ZIP 内部可能有 `mtf-wiki-site-2026-05-26/` 这样的版本号外壳，
-      // 也可能直接裸露。我们需要找到真正的网站根目录。
-      final rootDir = Directory(extractDir);
-
-      // 1. 先找直接包含 index.html 的子目录（处理版本号外壳）
-      final entries = rootDir.listSync();
-      for (final entry in entries) {
-        if (entry is Directory &&
-            File('${entry.path}/index.html').existsSync()) {
-          debugPrint('[$wikiType] 探测到内容目录: ${entry.path.split('/').last}');
-          return entry.path;
-        }
-      }
-
-      // 2. 根目录直接有 index.html
-      if (File('$extractDir/index.html').existsSync()) {
-        return extractDir;
-      }
-
-      // 3. 找包含 assets/ 目录的层级（站点根目录的可靠标志：VitePress 的
-      //    `dist/` 同样把哈希化 JS/CSS 输出到 `assets/`，与旧 MkDocs 链一致）
-      //    用广度遍历逐层搜索，优先找最浅的 assets/
-      String? siteRoot;
-      int bestDepth = 99999;
-      final allEntities = rootDir.listSync(recursive: true);
-      for (final entity in allEntities) {
-        if (entity is Directory && entity.path.endsWith('/assets')) {
-          final parent = entity.parent;
-          final depth =
-              parent.path.replaceFirst(extractDir, '').split('/').length;
-          if (depth < bestDepth) {
-            bestDepth = depth;
-            siteRoot = parent.path;
-          }
-        }
-      }
-      if (siteRoot != null) {
-        debugPrint('[$wikiType] 通过 assets/ 探测到站点根目录: '
-            '${siteRoot.replaceFirst(extractDir, '')}');
-        return siteRoot;
-      }
-
-      // 4. 最后兜底：找任意 index.html 的父目录
-      final allFiles = rootDir.listSync(recursive: true);
-      String? bestDir;
-      int bestDepth2 = 99999;
-      for (final f in allFiles) {
-        if (f is File && f.path.endsWith('/index.html')) {
-          final parentDir = f.parent.path;
-          final depth =
-              parentDir.replaceFirst(extractDir, '').split('/').length;
-          if (depth < bestDepth2) {
-            bestDepth2 = depth;
-            bestDir = parentDir;
-          }
-        }
-      }
-      if (bestDir != null) {
-        debugPrint('[$wikiType] 递归探测到最浅内容目录: '
-            '${bestDir.replaceFirst(extractDir, '')}');
-        return bestDir;
-      }
-
-      return extractDir;
+      // 在后台 Isolate 中流式解压，避免阻塞 UI 线程及全量读入字节数组
+      return await Isolate.run(() => _extractZipAndDetectRoot(zipFilePath, extractDir, wikiType));
     } catch (e) {
       debugPrint('[$wikiType] 解压失败: $e');
       return null;
     }
+  }
+
+  static String? _extractZipAndDetectRoot(
+    String zipFilePath,
+    String extractDir,
+    String wikiType,
+  ) {
+    final input = InputFileStream(zipFilePath);
+    try {
+      final archive = ZipDecoder().decodeBuffer(input);
+      for (final f in archive) {
+        if (f.isFile) {
+          final outFile = File('$extractDir/${f.name}');
+          outFile.parent.createSync(recursive: true);
+          final out = OutputFileStream(outFile.path);
+          try {
+            f.writeContent(out);
+          } finally {
+            out.close();
+          }
+        } else {
+          Directory('$extractDir/${f.name}').createSync(recursive: true);
+        }
+      }
+    } finally {
+      input.close();
+    }
+
+    final rootDir = Directory(extractDir);
+    if (!rootDir.existsSync()) return null;
+
+    // 1. 先找直接包含 index.html 的子目录（处理版本号外壳）
+    final entries = rootDir.listSync();
+    for (final entry in entries) {
+      if (entry is Directory && File('${entry.path}/index.html').existsSync()) {
+        return entry.path;
+      }
+    }
+
+    // 2. 根目录直接有 index.html
+    if (File('$extractDir/index.html').existsSync()) {
+      return extractDir;
+    }
+
+    // 3. 找包含 assets/ 目录的最浅层级
+    String? siteRoot;
+    int bestDepth = 99999;
+    final allEntities = rootDir.listSync(recursive: true);
+    for (final entity in allEntities) {
+      if (entity is Directory && entity.path.endsWith('/assets')) {
+        final parent = entity.parent;
+        final depth =
+            parent.path.replaceFirst(extractDir, '').split('/').length;
+        if (depth < bestDepth) {
+          bestDepth = depth;
+          siteRoot = parent.path;
+        }
+      }
+    }
+    if (siteRoot != null) {
+      return siteRoot;
+    }
+
+    // 4. 最后兜底：找任意最浅 index.html 的父目录
+    String? bestDir;
+    int bestDepth2 = 99999;
+    for (final f in allEntities) {
+      if (f is File && f.path.endsWith('/index.html')) {
+        final parentDir = f.parent.path;
+        final depth =
+            parentDir.replaceFirst(extractDir, '').split('/').length;
+        if (depth < bestDepth2) {
+          bestDepth2 = depth;
+          bestDir = parentDir;
+        }
+      }
+    }
+    return bestDir ?? extractDir;
   }
 
   /// 删除临时解压目录（阅后即焚）

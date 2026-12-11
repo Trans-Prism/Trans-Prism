@@ -19,6 +19,7 @@ class ResourceService {
 
   /// 内存缓存
   List<ResourceItem>? _cachedResources;
+  List<(ResourceItem, String)> _searchIndex = const [];
 
   /// 是否已初始化
   bool get isInitialized => _cachedResources != null;
@@ -39,21 +40,22 @@ class ResourceService {
     try {
       final jsonString =
           await rootBundle.loadString('assets/resource_metadata.json');
-      debugPrint('📄 [ResourceService] 已读取 JSON, 长度=${jsonString.length}');
-      debugPrint('📄 [ResourceService] 前 80 字: ${jsonString.substring(0, 80)}');
 
       final List<dynamic> jsonList = jsonDecode(jsonString) as List<dynamic>;
-      debugPrint('📄 [ResourceService] JSON 数组长度: ${jsonList.length}');
-
-      _cachedResources = jsonList
+      final items = jsonList
           .map((e) => ResourceItem.fromJson(e as Map<String, dynamic>))
-          .toList();
+          .toList(growable: false);
 
-      debugPrint('📦 [ResourceService] ✓ 已加载 ${_cachedResources!.length} 个资源:');
-      for (final r in _cachedResources!) {
-        debugPrint(
-            '   - ${r.id}: "${r.displayName}" (${r.styles.length} styles)');
-      }
+      final index = <(ResourceItem, String)>[
+        for (final r in items)
+          (
+            r,
+            '${r.displayName.toLowerCase()}\u0000${r.searchKeywords.map((k) => k.toLowerCase()).join('\u0000')}',
+          ),
+      ];
+
+      _cachedResources = items;
+      _searchIndex = index;
     } catch (e, s) {
       debugPrint('❌ [ResourceService] 加载失败: $e');
       debugPrint('❌ [ResourceService] 堆栈: $s');
@@ -78,18 +80,9 @@ class ResourceService {
       return List.unmodifiable(allResources);
     }
 
-    return allResources.where((item) {
-      // 匹配 displayName
-      if (item.displayName.toLowerCase().contains(trimmed)) {
-        return true;
-      }
-      // 匹配 searchKeywords
-      for (final keyword in item.searchKeywords) {
-        if (keyword.toLowerCase().contains(trimmed)) {
-          return true;
-        }
-      }
-      return false;
-    }).toList();
+    return [
+      for (final (item, haystack) in _searchIndex)
+        if (haystack.contains(trimmed)) item,
+    ];
   }
 }
